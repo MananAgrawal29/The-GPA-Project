@@ -854,3 +854,16 @@ new entries that reference the earlier one.
   timetable rules, holidays, and special schedules. `TimetablePage`
   remains focused on recurring weekly rules. Added 3 focused
   `CalendarPage` tests. `pnpm check` exit 0; `git diff --check` clean.
+
+- **P17 --- Attendance data model (2026-11-11):** Added `attendance_records`
+  (current state) and `attendance_record_history` (append-only audit log)
+  with composite ownership FKs, unique occurrence constraint, note CHECKs,
+  and a PL/pgSQL trigger rejecting UPDATE/DELETE on history. Added shared
+  Zod contracts, domain errors/validation, repository (`createAttendance`,
+  `getAttendance`, `getAttendanceById`, `updateAttendance`, `listAttendance`,
+  `listAttendanceHistory`) with occurrence -> record lock ordering, no-op
+  short-circuit, duplicate-conflict mapping, and transactional history
+  insertion. Migration `0005_overconfident_abomination.sql` is additive. Added 372 API
+  tests (17 files) including trigger, constraint, concurrency, and
+  shared/domain cases. `pnpm check` exit 0; `drizzle-kit check` clean;
+  throwaway generate reports no changes; `git diff --check` clean.

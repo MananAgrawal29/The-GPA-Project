@@ -15,6 +15,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type {
+  AttendanceStatus,
   ClassOccurrenceStatus,
   ClassType,
   SemesterStatus,
@@ -623,6 +624,174 @@ export const classOccurrences = pgTable(
 );
 
 export type ClassOccurrenceRow = typeof classOccurrences.$inferSelect;
+
+/**
+ * P17 --- Attendance records
+ *
+ * Stores the current attendance state for one dated class occurrence.
+ * Pending/unmarked is represented by the absence of a row; a cancelled
+ * occurrence is `not-held` and never receives a row.
+ */
+export const attendanceStatusEnum = pgEnum("attendance_status", [
+  "present",
+  "absent",
+  "excused",
+]);
+
+type SchemaAttendanceStatus = (typeof attendanceStatusEnum.enumValues)[number];
+
+export const attendanceStatusParity: Equal<
+  AttendanceStatus,
+  SchemaAttendanceStatus
+> = true;
+
+export const attendanceRecords = pgTable(
+  "attendance_records",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+
+    occurrenceId: uuid("occurrence_id").notNull(),
+    semesterId: uuid("semester_id").notNull(),
+    userId: text("user_id").notNull(),
+
+    status: attendanceStatusEnum("status").notNull(),
+
+    markedAt: timestamp("marked_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+
+    note: text("note"),
+
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    // One attendance record per occurrence.
+    unique("attendance_records_occurrence_id_unique").on(table.occurrenceId),
+
+    // Composite foreign-key target for the append-only history table.
+    unique("attendance_records_id_semester_id_user_id_unique").on(
+      table.id,
+      table.semesterId,
+      table.userId,
+    ),
+
+    // Ownership is structural: the record's occurrence must belong to the
+    // same semester and owner.
+    foreignKey({
+      columns: [table.occurrenceId, table.semesterId, table.userId],
+      foreignColumns: [
+        classOccurrences.id,
+        classOccurrences.semesterId,
+        classOccurrences.userId,
+      ],
+      name: "attendance_records_occurrence_owner_fk",
+    }).onDelete("restrict"),
+
+    // Semester ownership.
+    foreignKey({
+      columns: [table.semesterId, table.userId],
+      foreignColumns: [semesters.id, semesters.userId],
+      name: "attendance_records_semester_owner_fk",
+    }).onDelete("restrict"),
+
+    check(
+      "attendance_records_note_length",
+      sql`${table.note} is null or char_length(btrim(${table.note})) between 1 and 200`,
+    ),
+
+    index("attendance_records_user_id_semester_id_idx").on(
+      table.userId,
+      table.semesterId,
+    ),
+  ],
+);
+
+export type AttendanceRecordRow = typeof attendanceRecords.$inferSelect;
+
+/**
+ * P17 --- Append-only attendance history.
+ *
+ * Every create and every successful update of an attendance record appends
+ * one row here, inside the same transaction. The table is immutable at
+ * the database level (trigger) and through the repository (no update/delete
+ * functions).
+ */
+export const attendanceRecordHistory = pgTable(
+  "attendance_record_history",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+
+    attendanceRecordId: uuid("attendance_record_id").notNull(),
+    semesterId: uuid("semester_id").notNull(),
+    userId: text("user_id").notNull(),
+    actorUserId: text("actor_user_id").notNull(),
+
+    previousStatus: attendanceStatusEnum("previous_status"),
+    previousNote: text("previous_note"),
+
+    newStatus: attendanceStatusEnum("new_status").notNull(),
+    newNote: text("new_note"),
+
+    changedAt: timestamp("changed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    // Composite foreign key to the attendance record (owner-consistent).
+    foreignKey({
+      columns: [table.attendanceRecordId, table.semesterId, table.userId],
+      foreignColumns: [
+        attendanceRecords.id,
+        attendanceRecords.semesterId,
+        attendanceRecords.userId,
+      ],
+      name: "attendance_record_history_record_owner_fk",
+    }).onDelete("restrict"),
+
+    // Actor identity.
+    foreignKey({
+      columns: [table.actorUserId],
+      foreignColumns: [users.id],
+      name: "attendance_record_history_actor_fk",
+    }).onDelete("restrict"),
+
+    // Semester ownership (consistent with D035).
+    foreignKey({
+      columns: [table.semesterId, table.userId],
+      foreignColumns: [semesters.id, semesters.userId],
+      name: "attendance_record_history_semester_owner_fk",
+    }).onDelete("restrict"),
+
+    check(
+      "attendance_record_history_previous_note_length",
+      sql`${table.previousNote} is null or char_length(btrim(${table.previousNote})) between 1 and 200`,
+    ),
+    check(
+      "attendance_record_history_new_note_length",
+      sql`${table.newNote} is null or char_length(btrim(${table.newNote})) between 1 and 200`,
+    ),
+
+    index("attendance_record_history_record_id_idx").on(
+      table.attendanceRecordId,
+      table.changedAt,
+      table.id,
+    ),
+    index("attendance_record_history_semester_id_user_id_idx").on(
+      table.semesterId,
+      table.userId,
+    ),
+    index("attendance_record_history_actor_user_id_idx").on(table.actorUserId),
+  ],
+);
+
+export type AttendanceRecordHistoryRow =
+  typeof attendanceRecordHistory.$inferSelect;
 
 // Type exports
 export type DayExceptionKind = SchemaDayExceptionKind;

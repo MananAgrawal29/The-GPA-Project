@@ -654,4 +654,13 @@ configuration before sign-in and server migrations can be verified.
                                       391 total (321
                                       API, 70 web);
                                       uncommitted
+  2026-11-11        P17               Attendance data   P18 attendance
+                                      model: two tables,  marking UI
+                                      shared Zod, domain
+                                      errors, repository,
+                                      migration 0005,
+                                      trigger, and 372
+                                      API tests; pnpm
+                                      check exit 0; D037
+  -----------------------------------------------------------------------
   -----------------------------------------------------------------------

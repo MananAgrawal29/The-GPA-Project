@@ -131,6 +131,8 @@ describe("timetable slot migration", () => {
     );
 
     expect(tables.rows.map((row) => row.table_name)).toEqual([
+      "attendance_record_history",
+      "attendance_records",
       "class_occurrences",
       "day_exception_slots",
       "day_exceptions",

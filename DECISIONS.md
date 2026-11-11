@@ -906,3 +906,54 @@ superseded and explain why.
     subject that a slot uses cannot be deleted (the database refuses it),
     but the existing subject delete endpoint has no mapping for that
     rejection yet.
+
+## D037 --- Attendance is two tables: current state plus append-only history
+
+-   **Date:** 2026-11-11
+-   **Decision:** Attendance is stored in two tables. `attendance_records`
+    holds the current state (status `present`/`absent`/`excused`, note,
+    immutable `marked_at`, `created_at`/`updated_at`) and
+    `attendance_record_history` is an append-only audit log of every create
+    and every effective update. Pending/unmarked is the absence of a row;
+    `not-held` is an occurrence whose status is `cancelled`, and creating
+    attendance for a cancelled occurrence is rejected. There is no unmark
+    operation and no `deleteAttendance`. `marked_at` never changes on
+    update; `updated_at` changes only when status or note changes, and a
+    no-op patch writes neither a row update nor a history row.
+
+    Ownership follows D035: `attendance_records` carries `(occurrence_id,
+    semester_id, user_id)` with a composite foreign key to
+    `class_occurrences(id, semester_id, user_id)` (`ON DELETE RESTRICT`)
+    and `(semester_id, user_id)` to `semesters(id, user_id)`
+    (`ON DELETE RESTRICT`), plus `UNIQUE(occurrence_id)` and a composite
+    unique target `(id, semester_id, user_id)` for the history reference.
+    `attendance_record_history` carries `(attendance_record_id,
+    semester_id, user_id)` referencing that composite target, an actor
+    foreign key to `users.id`, and a semester-owner foreign key, all
+    `ON DELETE RESTRICT`. Note length is enforced by `CHECK` constraints
+    on both tables. There is no `subject_id` denormalization; joins go
+    through `class_occurrences`.
+
+    History rows are immutable at the database level: a PL/pgSQL trigger
+    function `attendance_record_history_immutable()` raises on both
+    `BEFORE UPDATE` and `BEFORE DELETE`, and the repository exposes no
+    update or delete path for history. History is inserted in the same
+    transaction as the state change, with lock order occurrence ->
+    attendance record -> state update -> history insert. Duplicate creation
+    maps a unique-constraint violation to `AttendanceConflictError` rather
+    than upserting. Failed history insertion rolls back the whole
+    transaction.
+
+    `listAttendanceHistory` returns rows ordered by `changed_at ASC, id ASC`
+    and is backed by the composite index
+    `(attendance_record_id, changed_at, id)`; the history table also keeps
+    `(semester_id, user_id)` and `(actor_user_id)`. `listAttendance` is
+    backed by `(user_id, semester_id)`.
+-   **Concurrency:** PGlite is single-connection, so real multi-connection
+    contention is unverified; the lock order is implemented as specified
+    and documented honestly.
+-   **Scope:** P17 implements the data model, domain errors, repository,
+    migration, tests, and docs only. API routes, frontend marking UI,
+    summaries/percentages, unmarking, deletion, and occurrence/timetable
+    changes are deferred to later phases (P18-P20).
+-   **Migration:** `0005_overconfident_abomination.sql` is additive.

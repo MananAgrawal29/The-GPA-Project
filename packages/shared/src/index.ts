@@ -90,6 +90,25 @@ export {
   type GenerateClassOccurrencesInput,
 } from "./class-occurrence.js";
 
+export {
+  ATTENDANCE_STATUSES,
+  attendanceStatusSchema,
+  attendanceRecordFieldsSchema,
+  createAttendanceInputSchema,
+  attendancePatchSchema,
+  attendanceIdSchema,
+  attendanceRecordSchema,
+  attendanceRecordHistorySchema,
+  attendanceListFilterSchema,
+  type AttendanceStatus,
+  type AttendanceRecordFields,
+  type CreateAttendanceInput,
+  type AttendancePatch,
+  type AttendanceRecord,
+  type AttendanceRecordHistory,
+  type AttendanceListFilter,
+} from "./attendance.js";
+
 /** Product identity shared by every workspace package. */
 export const APP_NAME = "The GPA Project";
 
