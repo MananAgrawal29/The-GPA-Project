@@ -1,7 +1,7 @@
 # Project Progress --- The GPA Project
 
-**Last updated:** 2026-11-11\
-**Current milestone:** P16 --- Timetable calendar views (implemented; uncommitted)\
+**Last updated:** 2026-11-22\
+**Current milestone:** P18 --- Attendance marking workflow (implemented; uncommitted)\
 
 **Overall status:** Runnable foundation with a responsive shell, an
 owner-scoped semester and subject model, authenticated subject,
@@ -91,6 +91,8 @@ regenerated snapshot, so the next migration can be generated.
     total tests (321 API across 14 files, 70 web across 7 files). P14
     remains uncommitted; its migration and snapshot are regenerated and
     consistent with the schema.
+
+-   [x] P18: Attendance marking workflow — authenticated load/create/correct routes, typed web client, day detail panel + compact mark/correct modal in CalendarPage, PATCH semantics preserving omitted fields, empty-patch short-circuit, history via P17 repository. 15 new route tests; 387 API + 74 web tests.
 
 ## Foundation as built
 

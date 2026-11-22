@@ -81,7 +81,7 @@ distinct from dated occurrences.
 ## Phase 4 --- Attendance and history (P17--P20)
 
 -   P17 Attendance data model (complete)
--   P18 Mark attendance
+-   P18 Mark attendance (complete)
 -   P19 Attendance summaries
 -   P20 Attendance history and corrections
 

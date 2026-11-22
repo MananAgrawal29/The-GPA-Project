@@ -867,3 +867,5 @@ new entries that reference the earlier one.
   tests (17 files) including trigger, constraint, concurrency, and
   shared/domain cases. `pnpm check` exit 0; `drizzle-kit check` clean;
   throwaway generate reports no changes; `git diff --check` clean.
+
+- **P18 --- Attendance marking workflow (2026-11-22):** Added authenticated, semester-scoped attendance routes (`GET /semesters/:semesterId/attendance`, `POST`, `PATCH /semesters/:semesterId/attendance/:occurrenceId`) reusing the P17 repository and shared schemas, with 401/404/409/422/503 mapping. Added a typed web client and integrated a day detail panel plus a compact mark/correct modal into `CalendarPage`, keeping month grid uncluttered and attendance loading separate from occurrences. Empty patch short-circuits; omitted fields preserved; explicit `note: null` clears; status-only edits preserve the note. Added 15 attendance route tests and kept 387 API tests + 74 web tests green. `pnpm check` exit 0; `drizzle-kit check` clean; throwaway generate reports no changes; `git diff --check` clean.

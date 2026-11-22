@@ -39,6 +39,12 @@ import {
   generateClassOccurrences,
   listClassOccurrences,
 } from "../api/class-occurrences";
+import {
+  createAttendance,
+  listAttendance,
+  updateAttendance,
+} from "../api/attendance";
+import type { AttendanceRecord, AttendanceStatus } from "@gpa/shared";
 import PageHeader from "../components/PageHeader";
 
 const WEEKDAYS: readonly {
@@ -408,6 +414,21 @@ export default function CalendarPage() {
   const [occurrencesView, setOccurrencesView] = useState<OccurrencesView>({
     kind: "loading",
   });
+
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [attendanceByOccurrence, setAttendanceByOccurrence] = useState<
+    ReadonlyMap<string, AttendanceRecord>
+  >(new Map());
+  const [attendanceLoading, setAttendanceLoading] = useState(false);
+  const [attendanceError, setAttendanceError] = useState<string | null>(null);
+
+  const [markingOccurrence, setMarkingOccurrence] =
+    useState<ClassOccurrence | null>(null);
+  const [markStatus, setMarkStatus] = useState<AttendanceStatus>("present");
+  const [markNote, setMarkNote] = useState("");
+  const [markPending, setMarkPending] = useState(false);
+  const [markError, setMarkError] = useState<string | null>(null);
+  const [markIssues, setMarkIssues] = useState<readonly FieldIssue[]>([]);
   const [occurrencesReloadToken, setOccurrencesReloadToken] = useState(0);
   const [generationPending, setGenerationPending] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
@@ -478,6 +499,7 @@ export default function CalendarPage() {
           setSemestersView({ kind: "ready", semesters });
         }
       })
+      .finally(() => {})
       .catch((error: unknown) => {
         if (active) {
           setSemestersView(failureOf(error));
@@ -1109,6 +1131,53 @@ export default function CalendarPage() {
     };
   }, [selectedSemester, visibleRange, occurrencesReloadToken]);
 
+  useEffect(() => {
+    if (selectedSemester === null || selectedDate === null) {
+      const timer = window.setTimeout(() => {
+        setAttendanceByOccurrence(new Map());
+        setAttendanceLoading(false);
+        setAttendanceError(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+
+    let active = true;
+    const controller = new AbortController();
+
+    listAttendance(
+      selectedSemester.id,
+      { fromDate: selectedDate, toDate: selectedDate },
+      controller.signal,
+    )
+      .then((records) => {
+        if (active) {
+          const map = new Map<string, AttendanceRecord>();
+          for (const record of records) {
+            map.set(record.occurrenceId, record);
+          }
+
+          setAttendanceByOccurrence(map);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setAttendanceError(
+            error instanceof ApiRequestError
+              ? error.message
+              : "Could not load attendance.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setAttendanceLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedSemester, selectedDate]);
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -1358,7 +1427,14 @@ export default function CalendarPage() {
                 <div
                   key={index}
                   role="gridcell"
-                  className={`relative min-h-[100px] p-2 border border-slate-800 ${
+                  onClick={() => {
+                    if (isCurrentMonth) {
+                      setAttendanceLoading(true);
+                      setAttendanceError(null);
+                      setSelectedDate(dateString);
+                    }
+                  }}
+                  className={`relative min-h-[100px] p-2 border border-slate-800 cursor-pointer ${
                     isCurrentMonth ? "bg-slate-900/40" : "bg-slate-950/60"
                   } ${isToday ? "ring-2 ring-indigo-500" : ""} ${
                     isSelected ? "ring-2 ring-indigo-500" : ""
@@ -1419,6 +1495,211 @@ export default function CalendarPage() {
             })}
           </div>
         )}
+
+        {/* Day Detail Panel */}
+        {selectedDate !== null ? (
+          <section className="mt-8 rounded-xl border border-slate-800 bg-slate-900/40 p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-semibold text-slate-200">
+                {selectedDate}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setSelectedDate(null)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+
+            {attendanceLoading ? (
+              <p className="text-sm text-slate-400" aria-busy="true">
+                Loading attendance…
+              </p>
+            ) : attendanceError !== null ? (
+              <p role="alert" className="text-sm text-rose-300">
+                {attendanceError}
+              </p>
+            ) : (
+              <>
+                {(occurrencesByDate.get(selectedDate) ?? []).length === 0 ? (
+                  <p className="text-sm text-slate-400">
+                    No dated classes on this day.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {(occurrencesByDate.get(selectedDate) ?? []).map(
+                      (occurrence) => {
+                        const record = attendanceByOccurrence.get(
+                          occurrence.id,
+                        );
+                        const stateLabel =
+                          occurrence.status === "cancelled"
+                            ? "Not held"
+                            : record === undefined
+                              ? "Unmarked"
+                              : record.status === "present"
+                                ? "Present"
+                                : record.status === "absent"
+                                  ? "Absent"
+                                  : "Excused";
+                        const disabled = occurrence.status === "cancelled";
+                        return (
+                          <li
+                            key={occurrence.id}
+                            className="rounded-lg border border-slate-700 bg-slate-950/50 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-white truncate">
+                                {occurrence.subjectId}
+                              </p>
+                              <p className="mt-1 text-xs text-slate-400">
+                                {occurrence.startTime} – {occurrence.endTime}
+                              </p>
+                              <span className="inline-flex mt-1.5 items-center rounded-full border border-slate-600 px-2 py-0.5 text-xs font-medium text-slate-200">
+                                {stateLabel}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => {
+                                setMarkingOccurrence(occurrence);
+                                setMarkStatus(record?.status ?? "present");
+                                setMarkNote(record?.note ?? "");
+                                setMarkIssues([]);
+                                setMarkError(null);
+                              }}
+                              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {record === undefined ? "Mark" : "Edit"}
+                            </button>
+                          </li>
+                        );
+                      },
+                    )}
+                  </ul>
+                )}
+              </>
+            )}
+          </section>
+        ) : null}
+
+        {/* Marking Modal */}
+        {markingOccurrence !== null ? (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+            <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5">
+              <h2 className="text-sm font-semibold text-slate-200">
+                Mark attendance
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                {markingOccurrence.startTime} – {markingOccurrence.endTime}
+              </p>
+
+              <div className="mt-4 flex gap-2">
+                {(["present", "absent", "excused"] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setMarkStatus(status)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                      markStatus === status
+                        ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
+                        : "border-slate-700 text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+
+              <label className="mt-4 block text-xs font-medium text-slate-400">
+                Note (optional)
+              </label>
+              <textarea
+                value={markNote}
+                onChange={(event) => setMarkNote(event.target.value)}
+                rows={3}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-400"
+              />
+              {markIssues.map((issue) => (
+                <p key={issue.path} className="mt-1 text-xs text-rose-300">
+                  {issue.message}
+                </p>
+              ))}
+              {markError !== null ? (
+                <p role="alert" className="mt-2 text-xs text-rose-300">
+                  {markError}
+                </p>
+              ) : null}
+
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMarkingOccurrence(null)}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={markPending}
+                  onClick={async () => {
+                    if (markingOccurrence === null || selectedSemester === null)
+                      return;
+                    setMarkPending(true);
+                    setMarkError(null);
+                    setMarkIssues([]);
+                    try {
+                      const existing = attendanceByOccurrence.get(
+                        markingOccurrence.id,
+                      );
+                      if (existing === undefined) {
+                        await createAttendance(selectedSemester.id, {
+                          occurrenceId: markingOccurrence.id,
+                          status: markStatus,
+                          note: markNote === "" ? null : markNote,
+                        });
+                      } else {
+                        await updateAttendance(
+                          selectedSemester.id,
+                          markingOccurrence.id,
+                          {
+                            status: markStatus,
+                            note: markNote === "" ? null : markNote,
+                          },
+                        );
+                      }
+                      // refresh attendance for selected date
+                      const records = await listAttendance(
+                        selectedSemester.id,
+                        selectedDate === null
+                          ? {}
+                          : { fromDate: selectedDate, toDate: selectedDate },
+                      );
+                      const map = new Map<string, AttendanceRecord>();
+                      for (const r of records) map.set(r.occurrenceId, r);
+                      setAttendanceByOccurrence(map);
+                      setMarkingOccurrence(null);
+                    } catch (error) {
+                      if (error instanceof ApiRequestError) {
+                        setMarkError(error.message);
+                        setMarkIssues(error.issues ?? []);
+                      } else {
+                        setMarkError("Could not save attendance. Try again.");
+                      }
+                    } finally {
+                      setMarkPending(false);
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {markPending ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {/* Exception Detail Panel */}
         {selectedException !== null && (

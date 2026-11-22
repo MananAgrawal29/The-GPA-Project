@@ -14,6 +14,8 @@ import type {
   Semester,
   Subject,
   ClassOccurrence,
+  AttendanceRecord,
+  AttendanceStatus,
 } from "@gpa/shared";
 import CalendarPage from "./CalendarPage";
 
@@ -140,6 +142,10 @@ interface FakeApiOptions {
   readonly occurrences?: readonly ClassOccurrence[];
   readonly failOccurrences?: Response;
   readonly failGenerateOccurrences?: Response;
+  readonly attendance?: readonly AttendanceRecord[];
+  readonly failAttendance?: Response;
+  readonly failCreateAttendance?: Response;
+  readonly failUpdateAttendance?: Response;
 }
 
 interface RecordedCall {
@@ -154,6 +160,7 @@ function installFakeApi(options: FakeApiOptions = {}) {
   const exceptions = [...(options.exceptions ?? [])];
   let slots = [...(options.slots ?? [])];
   const subjects = [...(options.subjects ?? [])];
+  const attendance = [...(options.attendance ?? [])];
 
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -640,6 +647,131 @@ function installFakeApi(options: FakeApiOptions = {}) {
             ),
           });
         }
+      }
+
+      const attendanceListMatch =
+        /^\/semesters\/([^/]+)\/attendance(?:\?.*)?$/.exec(url);
+
+      if (attendanceListMatch !== null) {
+        const semesterId = decodeURIComponent(attendanceListMatch[1] ?? "");
+
+        if (method === "GET") {
+          if (options.failAttendance !== undefined) {
+            return options.failAttendance;
+          }
+
+          const params = new URL(url, "http://localhost").searchParams;
+          const from = params.get("from");
+          const to = params.get("to");
+
+          const filtered = attendance.filter((record) => {
+            if (record.semesterId !== semesterId) return false;
+            // Occurrence date not in record; tests filter by occurrence date via occurrences.
+            // Keep all records for the semester when no date filter.
+            return true;
+          });
+
+          // Date filtering: records don't carry date; keep all for simplicity.
+          void from;
+          void to;
+
+          return jsonResponse({ records: filtered });
+        }
+
+        if (method === "POST") {
+          if (options.failCreateAttendance !== undefined) {
+            return options.failCreateAttendance;
+          }
+
+          const inputBody = body as
+            | {
+                readonly occurrenceId?: string;
+                readonly status?: AttendanceStatus;
+                readonly note?: string | null;
+              }
+            | undefined;
+
+          const created: AttendanceRecord = makeAttendanceRecord(
+            inputBody?.occurrenceId ?? "",
+            {
+              id: crypto.randomUUID(),
+              semesterId,
+              status: inputBody?.status ?? "present",
+              note: inputBody?.note ?? null,
+            },
+          );
+
+          attendance.push(created);
+
+          return jsonResponse({ record: created }, 201);
+        }
+
+        return jsonResponse(
+          errorBody(
+            "unexpected_request",
+            `Unexpected request: ${method} ${url}`,
+          ),
+          500,
+        );
+      }
+
+      const attendancePatchMatch =
+        /^\/semesters\/([^/]+)\/attendance\/([^/]+)$/.exec(url);
+
+      if (attendancePatchMatch !== null) {
+        const semesterId = decodeURIComponent(attendancePatchMatch[1] ?? "");
+        const occurrenceId = decodeURIComponent(attendancePatchMatch[2] ?? "");
+
+        if (method === "PATCH") {
+          if (options.failUpdateAttendance !== undefined) {
+            return options.failUpdateAttendance;
+          }
+
+          const index = attendance.findIndex(
+            (record) =>
+              record.semesterId === semesterId &&
+              record.occurrenceId === occurrenceId,
+          );
+          const existing = attendance[index];
+
+          if (existing === undefined) {
+            return jsonResponse(
+              errorBody(
+                "class_occurrence_not_found",
+                "That class occurrence does not exist, or it belongs to someone else.",
+              ),
+              404,
+            );
+          }
+
+          const inputBody = body as
+            | {
+                readonly status?: AttendanceStatus;
+                readonly note?: string | null;
+              }
+            | undefined;
+
+          const updated: AttendanceRecord = {
+            ...existing,
+            ...(inputBody?.status !== undefined
+              ? { status: inputBody.status }
+              : {}),
+            ...(inputBody?.note !== undefined ? { note: inputBody.note } : {}),
+            updatedAt: "2026-11-22T10:00:00.000Z",
+          };
+
+          attendance[index] = updated;
+
+          return jsonResponse({ record: updated });
+        }
+
+        return jsonResponse(
+          errorBody(
+            "unexpected_request",
+            `Unexpected request: ${method} ${url}`,
+          ),
+          500,
+        );
       }
 
       const subjectsMatch = /^\/semesters\/([^/]+)\/subjects$/.exec(url);
@@ -1421,6 +1553,24 @@ describe("calendar page", () => {
   });
 });
 
+function makeAttendanceRecord(
+  occurrenceId: string,
+  overrides: Partial<AttendanceRecord> = {},
+): AttendanceRecord {
+  return {
+    id: overrides.id ?? "00000000-0000-4000-8000-000000000601",
+    semesterId: overrides.semesterId ?? SEMESTER_ONE.id,
+    occurrenceId,
+    userId: overrides.userId ?? "user_test",
+    status: overrides.status ?? "present",
+    markedAt: overrides.markedAt ?? "2026-07-01T00:00:00.000Z",
+    note: overrides.note ?? null,
+    createdAt: "2026-07-01T00:00:00.000Z",
+    updatedAt: "2026-07-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
 function makeClassOccurrence(
   overrides: Partial<ClassOccurrence> = {},
 ): ClassOccurrence {
@@ -1553,6 +1703,417 @@ describe("calendar page: stale dated classes", () => {
 
     await waitFor(() =>
       expect(screen.queryByText("Loading dated classes…")).toBeNull(),
+    );
+  });
+});
+
+describe("calendar page: attendance marking", () => {
+  const OCCURRENCE_DATE = "2026-10-15";
+
+  function renderWithOccurrence(attendance: AttendanceRecord[] = []) {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      attendance,
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    return occurrence;
+  }
+
+  async function openDayPanel() {
+    await screen.findByText("Calendar");
+    await showMonthOf(OCCURRENCE_DATE);
+    const badge = await screen.findByText("1 dated class");
+    const cell = badge.closest("[role='gridcell']") as HTMLElement;
+    fireEvent.click(cell);
+    await screen.findByText(OCCURRENCE_DATE);
+    await waitFor(() => {
+      expect(screen.queryByText("Loading attendance…")).toBeNull();
+    });
+  }
+
+  it("shows Unmarked state for an unmarked occurrence", async () => {
+    renderWithOccurrence();
+    await openDayPanel();
+
+    expect(await screen.findByText("Unmarked")).toBeTruthy();
+  });
+
+  it.each(["present", "absent", "excused"] as const)(
+    "renders %s state correctly",
+    async (status) => {
+      const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+      installFakeApi({
+        semesters: [SEMESTER_ONE],
+        exceptions: [],
+        subjects: [PHYSICS],
+        occurrences: [occurrence],
+        attendance: [makeAttendanceRecord(occurrence.id, { status })],
+      });
+      renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+      await openDayPanel();
+
+      const label =
+        status === "present"
+          ? "Present"
+          : status === "absent"
+            ? "Absent"
+            : "Excused";
+      expect(await screen.findByText(label)).toBeTruthy();
+    },
+  );
+
+  it("opens the day detail panel and marking modal", async () => {
+    renderWithOccurrence();
+    await openDayPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark" }));
+    expect(await screen.findByText("Mark attendance")).toBeTruthy();
+  });
+
+  it("marks an unmarked occurrence and submits", async () => {
+    renderWithOccurrence();
+    await openDayPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+
+    fireEvent.click(dialog.getByRole("button", { name: "absent" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const call = (
+        globalThis.fetch as unknown as {
+          mock: { calls: Array<[unknown, unknown]> };
+        }
+      ).mock.calls.find(
+        (c: unknown[]) =>
+          String(c[0]).includes("/attendance") &&
+          (c[1] as { method?: string } | undefined)?.method === "POST",
+      );
+      expect(call).toBeTruthy();
+    });
+
+    expect(await screen.findByText("Absent")).toBeTruthy();
+  });
+
+  it("edits an existing attendance record", async () => {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    const record = makeAttendanceRecord(occurrence.id, {
+      status: "present",
+      note: "kept",
+    });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      attendance: [record],
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+    fireEvent.click(dialog.getByRole("button", { name: "absent" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const call = (
+        globalThis.fetch as unknown as {
+          mock: { calls: Array<[unknown, unknown]> };
+        }
+      ).mock.calls.find(
+        (c: unknown[]) =>
+          String(c[0]).includes("/attendance/") &&
+          (c[1] as { method?: string } | undefined)?.method === "PATCH",
+      );
+      expect(call).toBeTruthy();
+    });
+
+    expect(await screen.findByText("Absent")).toBeTruthy();
+  });
+
+  it("preserves the note on a status-only correction", async () => {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    const record = makeAttendanceRecord(occurrence.id, {
+      status: "present",
+      note: "kept",
+    });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      attendance: [record],
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+    fireEvent.click(dialog.getByRole("button", { name: "absent" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const call = (
+        globalThis.fetch as unknown as {
+          mock: { calls: Array<[unknown, unknown]> };
+        }
+      ).mock.calls.find(
+        (c: unknown[]) =>
+          String(c[0]).includes("/attendance/") &&
+          (c[1] as { method?: string } | undefined)?.method === "PATCH",
+      );
+      expect(call).toBeTruthy();
+      const body = JSON.parse(
+        String((call as [unknown, { body?: string }])[1]?.body),
+      );
+      expect(body.status).toBe("absent");
+      expect(body.note).toBe("kept");
+    });
+  });
+
+  it("edits and clears a note", async () => {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    const record = makeAttendanceRecord(occurrence.id, {
+      status: "present",
+      note: "kept",
+    });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      attendance: [record],
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+
+    // Edit note to a new value
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialogHeading2 = await screen.findByText("Mark attendance");
+    let dialog = within(dialogHeading2.parentElement as HTMLElement);
+    const textarea = dialog.getByRole("textbox");
+    fireEvent.change(textarea, { target: { value: "updated note" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const call = (
+        globalThis.fetch as unknown as {
+          mock: { calls: Array<[unknown, unknown]> };
+        }
+      ).mock.calls.find(
+        (c: unknown[]) =>
+          String(c[0]).includes("/attendance/") &&
+          (c[1] as { method?: string } | undefined)?.method === "PATCH",
+      );
+      expect(call).toBeTruthy();
+      const body = JSON.parse(
+        String((call as [unknown, { body?: string }])[1]?.body),
+      );
+      expect(body.note).toBe("updated note");
+    });
+
+    // Clear note
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    dialog = within(
+      (await screen.findByText("Mark attendance")).parentElement as HTMLElement,
+    );
+    const textarea2 = dialog.getByRole("textbox");
+    fireEvent.change(textarea2, { target: { value: "" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const calls = (
+        globalThis.fetch as unknown as {
+          mock: { calls: Array<[unknown, unknown]> };
+        }
+      ).mock.calls.filter(
+        (c: unknown[]) =>
+          String(c[0]).includes("/attendance/") &&
+          (c[1] as { method?: string } | undefined)?.method === "PATCH",
+      );
+      const last = calls[calls.length - 1]!;
+      const body = JSON.parse(
+        String((last[1] as { body?: string } | undefined)?.body),
+      );
+      expect(body.note).toBeNull();
+    });
+  });
+
+  it("disables marking for cancelled occurrences", async () => {
+    const occurrence = makeClassOccurrence({
+      date: OCCURRENCE_DATE,
+      status: "cancelled",
+    });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+
+    const button = screen.getByRole("button", { name: "Mark" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows loading state while attendance loads", async () => {
+    let resolveAttendance: ((value: Response) => void) | undefined;
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+    });
+
+    const baseFetch = globalThis.fetch;
+
+    // Override fetch to delay attendance response
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/attendance")) {
+        return new Promise<Response>((resolve) => {
+          resolveAttendance = resolve;
+        });
+      }
+      return (
+        baseFetch as unknown as (
+          input: RequestInfo | URL,
+          init?: RequestInit,
+        ) => Response | Promise<Response>
+      )(input, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await screen.findByText("Calendar");
+    await showMonthOf(OCCURRENCE_DATE);
+    const badge = await screen.findByText("1 dated class");
+    const cell = badge.closest("[role='gridcell']") as HTMLElement;
+    fireEvent.click(cell);
+
+    // Clicking sets loading true synchronously
+    expect(await screen.findByText("Loading attendance…")).toBeTruthy();
+
+    resolveAttendance?.(jsonResponse({ records: [] }));
+    await waitFor(() =>
+      expect(screen.queryByText("Loading attendance…")).toBeNull(),
+    );
+  });
+
+  it("shows empty-day state when no occurrences", async () => {
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [],
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await screen.findByText("Calendar");
+    await showMonthOf("2026-10-15");
+
+    // Click a current-month day cell (skip faded out-of-month cells).
+    const grid = screen.getByRole("grid");
+    const cells = Array.from(
+      grid.querySelectorAll("[role='gridcell']"),
+    ) as HTMLElement[];
+    const cell = cells.find((candidate) =>
+      candidate.className.includes("bg-slate-900/40"),
+    ) as HTMLElement;
+    fireEvent.click(cell);
+
+    expect(
+      await screen.findByText("No dated classes on this day."),
+    ).toBeTruthy();
+  });
+
+  it("presents API errors clearly", async () => {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      failCreateAttendance: errorResponse(
+        "validation_failed",
+        "Some of those details are not valid.",
+        [{ path: "status", message: "Invalid status" }],
+        422,
+      ),
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByText("Some of those details are not valid."),
+    ).toBeTruthy();
+  });
+
+  it("shows pending state while saving", async () => {
+    let resolveCreate: ((value: Response) => void) | undefined;
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+    });
+
+    // Override fetch to delay create response
+    const baseFetch = globalThis.fetch;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/attendance") && init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveCreate = resolve;
+        });
+      }
+      return (
+        baseFetch as unknown as (
+          input: RequestInfo | URL,
+          init?: RequestInit,
+        ) => Response | Promise<Response>
+      )(input, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "Mark" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("button", { name: "Saving…" })).toBeTruthy();
+    const saveButton = screen.getByRole("button", { name: "Saving…" });
+    expect((saveButton as HTMLButtonElement).disabled).toBe(true);
+
+    resolveCreate?.(
+      jsonResponse(
+        {
+          record: makeAttendanceRecord(occurrence.id, { status: "present" }),
+        },
+        201,
+      ),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Saving…" })).toBeNull(),
     );
   });
 });
