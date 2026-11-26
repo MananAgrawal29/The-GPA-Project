@@ -957,3 +957,90 @@ superseded and explain why.
     summaries/percentages, unmarking, deletion, and occurrence/timetable
     changes are deferred to later phases (P18-P20).
 -   **Migration:** `0005_overconfident_abomination.sql` is additive.
+
+## D038 --- Attendance summaries count current records, and a target is a projection
+
+-   **Date:** 2026-11-26
+-   **Decision:** P19 reports attendance from the current
+    `attendance_records` rows only. History stays audit-only and never
+    feeds a calculation. There is no summary snapshot table: every
+    request recomputes from current state, so a correction changes the
+    numbers immediately, while planned occurrences remain frozen (D032).
+-   **Denominators:** The headline percentage is strict:
+    `attendancePercentage = present / marked × 100`. `marked` counts held
+    occurrences that currently have an attendance row, and
+    `marked = present + absent + excused`. `excused` stays in the
+    denominator and out of the numerator. A secondary
+    `excusedInclusivePercentage = (present + excused) / marked × 100` is
+    reported alongside it. Both are `null` when `marked = 0`; a missing
+    mark is never rendered as 0%.
+-   **Excluded classes:** Unmarked classes are excluded from every
+    percentage and reported separately, because "no record" is not
+    "absent". Cancelled occurrences are excluded entirely, including any
+    attendance rows attached to them; those rows are surfaced as the
+    diagnostic `markedCancelledCount`, which is not an occurrence count
+    and appears in no occurrence equation. A scheduled occurrence whose
+    date is after `asOf` is excluded until `asOf` reaches it.
+-   **Occurrence counts:** `totalOccurrenceCount`, `heldCount`,
+    `upcomingCount`, `cancelledCount`, `markedCount`, `presentCount`,
+    `absentCount`, `excusedCount`, `unmarkedCount`,
+    `remainingPotentialCount`, and `markedCancelledCount` are the only
+    count fields. `scheduledCount` is deliberately absent because it was
+    ambiguous: it could mean all occurrences or only scheduled-status
+    ones. The enforced invariants are
+    `totalOccurrenceCount = heldCount + upcomingCount + cancelledCount`,
+    `heldCount = markedCount + unmarkedCount`,
+    `markedCount = presentCount + absentCount + excusedCount`, and
+    `remainingPotentialCount = unmarkedCount + upcomingCount`. Semester
+    totals are summed from the grouped subject rows, so they reconcile
+    field by field rather than being computed by a second query.
+-   **Pooled overall percentage:** The semester percentage is
+    `Σpresent / Σmarked`, never an unweighted average of subject
+    percentages. One present out of one marked and none out of ten is
+    1/11, not 50%.
+-   **`asOf`:** Required on every summary request, a `YYYY-MM-DD`
+    calendar date supplied by the client from the student's local
+    calendar (D034). The server never infers today, never defaults
+    `asOf` to the range end, and never reads its own clock. `asOf` is an
+    absolute cutoff independent of `from`/`to`: it may fall outside the
+    range, in which case either every in-range class is held
+    (`asOf > to`) or none is (`asOf < from`), both well-defined.
+-   **Semester dates:** `from` and `to` are supplied together or not at
+    all. Omitted, the semester's own start and end dates are the range,
+    and a semester missing either date returns 422
+    `semester_dates_required` instead of a partial summary. Explicit
+    bounds are inclusive and clamped to the semester's dates when both
+    exist; a clamped range that no longer intersects the semester
+    returns 422 `range_outside_semester`.
+-   **Generated-only completeness:** A summary counts stored
+    `class_occurrences` only. The GET never generates, writes, or
+    backfills, and the response carries `generatedOnly: true`. No
+    expected-class count is invented; the UI states the limitation and
+    offers the existing generate action for the selected range.
+-   **Target calculator:** The optional `target` is an integer 1--100
+    query input, never persisted. Every remaining potential class is
+    assumed to be recorded eventually: a present mark raises the
+    numerator, while absent and excused marks do not. With `m` = marked,
+    `p` = present, `R` = `unmarked + upcoming`, and `d = m + R`, all
+    decisions are integer-safe (`p × 100 >= T × m`, and
+    `xmin = ceil((T × d − 100p) / 100)`). The four states are
+    `no_data` (`m = 0` and `R = 0`), `achieved` (`xmin <= 0`, secured
+    even if every remaining class is missed), `reachable`
+    (`0 < xmin <= R`), and `unreachable` (`xmin > R`). `neededToReach` is
+    `null` for `no_data` and `unreachable`, `0` for `achieved`, and
+    `xmin` for `reachable`; `canMiss` is `null` in the same two states,
+    `R` for `achieved`, and `R − xmin` for `reachable`.
+    `maxPossiblePercentage` is `null` only for `no_data`.
+    `currentlyAtOrAboveTarget` is a separate boolean, because a student
+    can be above the target now without having secured it.
+-   **Rounding and display:** Percentages are computed exactly from
+    integers and rounded half-up to two decimal places in the API; the
+    UI may show one decimal. Rounding is presentation only and never
+    changes a state decision.
+-   **Scope:** P17/P18 contracts, repositories, and marking behavior are
+    unchanged. No schema change, no migration, no snapshot table, no
+    persisted target, no automatic generation, and no second generation
+    implementation. The P18 gap that allows a `PATCH` on a cancelled
+    occurrence is left in place deliberately and handled here by
+    exclusion plus `markedCancelledCount`; a guard is a separate change.
+-   **Migration:** None. P19 adds no table, column, or index.

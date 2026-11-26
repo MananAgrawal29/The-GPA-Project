@@ -109,6 +109,24 @@ export {
   type AttendanceListFilter,
 } from "./attendance.js";
 
+export {
+  ATTENDANCE_TARGET_STATES,
+  attendanceTargetStateSchema,
+  attendanceSummaryTotalsSchema,
+  attendanceTargetSummarySchema,
+  attendanceSubjectSummarySchema,
+  attendanceSummarySchema,
+  attendanceSummaryResponseSchema,
+  attendanceSummaryFilterSchema,
+  type AttendanceTargetState,
+  type AttendanceSummaryTotals,
+  type AttendanceTargetSummary,
+  type AttendanceSubjectSummary,
+  type AttendanceSummary,
+  type AttendanceSummaryResponse,
+  type AttendanceSummaryFilter,
+} from "./attendance-summary.js";
+
 /** Product identity shared by every workspace package. */
 export const APP_NAME = "The GPA Project";
 

@@ -16,6 +16,7 @@ import type {
   ClassOccurrence,
   AttendanceRecord,
   AttendanceStatus,
+  AttendanceSummary,
 } from "@gpa/shared";
 import CalendarPage from "./CalendarPage";
 
@@ -143,6 +144,8 @@ interface FakeApiOptions {
   readonly failOccurrences?: Response;
   readonly failGenerateOccurrences?: Response;
   readonly attendance?: readonly AttendanceRecord[];
+  readonly summary?: AttendanceSummary;
+  readonly failSummary?: Response;
   readonly failAttendance?: Response;
   readonly failCreateAttendance?: Response;
   readonly failUpdateAttendance?: Response;
@@ -649,6 +652,21 @@ function installFakeApi(options: FakeApiOptions = {}) {
         }
       }
 
+      const attendanceSummaryMatch =
+        /^\/semesters\/([^/]+)\/attendance\/summary(?:\?.*)?$/.exec(url);
+
+      if (attendanceSummaryMatch !== null && method === "GET") {
+        const semesterId = decodeURIComponent(attendanceSummaryMatch[1] ?? "");
+
+        if (options.failSummary !== undefined) {
+          return options.failSummary;
+        }
+
+        return jsonResponse({
+          summary: options.summary ?? makeEmptySummary(semesterId),
+        });
+      }
+
       const attendanceListMatch =
         /^\/semesters\/([^/]+)\/attendance(?:\?.*)?$/.exec(url);
 
@@ -847,9 +865,23 @@ function monthLabel(date: Date): string {
  * month therefore has to be reached through those real controls instead of
  * assuming which month a run starts in.
  */
+/** The calendar's month heading, which is not the page's only level-2 heading. */
+function monthHeadingText(): string {
+  const heading = screen
+    .getAllByRole("heading", { level: 2 })
+    .map((node) => node.textContent ?? "")
+    .find((text) => MONTH_NAMES.some((name) => text.startsWith(`${name} `)));
+
+  if (heading === undefined) {
+    throw new Error("No month heading is rendered.");
+  }
+
+  return heading;
+}
+
 async function showMonthOf(dateIso: string): Promise<void> {
   const target = new Date(`${dateIso}T00:00:00`);
-  const shown = screen.getByRole("heading", { level: 2 }).textContent ?? "";
+  const shown = monthHeadingText();
   const [shownMonth = "", shownYear = ""] = shown.split(" ");
   const shownIndex =
     Number(shownYear) * 12 +
@@ -1553,6 +1585,33 @@ describe("calendar page", () => {
   });
 });
 
+function makeEmptySummary(semesterId: string): AttendanceSummary {
+  return {
+    semesterId,
+    fromDate: "2026-07-01",
+    toDate: "2026-12-15",
+    asOfDate: "2026-11-26",
+    generatedOnly: true,
+    totals: {
+      totalOccurrenceCount: 0,
+      heldCount: 0,
+      upcomingCount: 0,
+      cancelledCount: 0,
+      markedCount: 0,
+      presentCount: 0,
+      absentCount: 0,
+      excusedCount: 0,
+      unmarkedCount: 0,
+      remainingPotentialCount: 0,
+      markedCancelledCount: 0,
+      attendancePercentage: null,
+      excusedInclusivePercentage: null,
+    },
+    target: null,
+    subjects: [],
+  };
+}
+
 function makeAttendanceRecord(
   occurrenceId: string,
   overrides: Partial<AttendanceRecord> = {},
@@ -1799,6 +1858,68 @@ describe("calendar page: attendance marking", () => {
     });
 
     expect(await screen.findByText("Absent")).toBeTruthy();
+  });
+
+  it("refreshes the summary even when the follow-up attendance list fails", async () => {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      attendance: [],
+    });
+
+    const baseFetch = globalThis.fetch as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    let summaryRequests = 0;
+    let failAttendanceList = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+
+        if (url.includes("/attendance/summary")) {
+          summaryRequests += 1;
+        }
+
+        if (method === "POST" && /\/attendance$/.test(url)) {
+          failAttendanceList = true;
+        }
+
+        if (
+          failAttendanceList &&
+          method === "GET" &&
+          /^\/semesters\/[^/]+\/attendance\?/.test(url)
+        ) {
+          return errorResponse(
+            "unavailable",
+            "Attendance is unavailable.",
+            undefined,
+            503,
+          );
+        }
+
+        return baseFetch(input, init);
+      }),
+    );
+
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+    await openDayPanel();
+    summaryRequests = 0;
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Attendance is unavailable.")).toBeTruthy();
+
+    await waitFor(() => expect(summaryRequests).toBeGreaterThan(0));
   });
 
   it("edits an existing attendance record", async () => {
@@ -2132,7 +2253,7 @@ describe("calendar page: navigation and date handling", () => {
 
     const now = new Date();
     const thisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const heading = () => screen.getByRole("heading", { level: 2 }).textContent;
+    const heading = () => monthHeadingText();
 
     expect(heading()).toBe(monthLabel(thisMonth));
 

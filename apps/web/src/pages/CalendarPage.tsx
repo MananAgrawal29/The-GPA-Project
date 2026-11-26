@@ -45,6 +45,7 @@ import {
   updateAttendance,
 } from "../api/attendance";
 import type { AttendanceRecord, AttendanceStatus } from "@gpa/shared";
+import AttendanceSummaryPanel from "../components/AttendanceSummaryPanel";
 import PageHeader from "../components/PageHeader";
 
 const WEEKDAYS: readonly {
@@ -430,6 +431,7 @@ export default function CalendarPage() {
   const [markError, setMarkError] = useState<string | null>(null);
   const [markIssues, setMarkIssues] = useState<readonly FieldIssue[]>([]);
   const [occurrencesReloadToken, setOccurrencesReloadToken] = useState(0);
+  const [summaryReloadToken, setSummaryReloadToken] = useState(0);
   const [generationPending, setGenerationPending] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
@@ -652,7 +654,9 @@ export default function CalendarPage() {
     setOccurrencesReloadToken((token) => token + 1);
   }
 
-  async function handleGenerateOccurrences(): Promise<void> {
+  async function handleGenerateOccurrences(
+    range: { fromDate?: string; toDate?: string } = {},
+  ): Promise<void> {
     if (selectedSemesterId === null) return;
 
     setGenerationPending(true);
@@ -660,8 +664,12 @@ export default function CalendarPage() {
     setGenerationNotice(null);
 
     try {
-      const generated = await generateClassOccurrences(selectedSemesterId, {});
+      const generated = await generateClassOccurrences(
+        selectedSemesterId,
+        range,
+      );
       reloadOccurrences();
+      setSummaryReloadToken((token) => token + 1);
       setGenerationNotice(
         generated.length === 0
           ? "No dated classes were available to generate for this semester."
@@ -1274,6 +1282,22 @@ export default function CalendarPage() {
         onChange={changeSemester}
       />
 
+      <AttendanceSummaryPanel
+        semester={selectedSemester}
+        asOf={dateToString(today)}
+        monthRange={{
+          ...(visibleRange.fromDate === undefined
+            ? {}
+            : { fromDate: visibleRange.fromDate }),
+          ...(visibleRange.toDate === undefined
+            ? {}
+            : { toDate: visibleRange.toDate }),
+        }}
+        reloadToken={summaryReloadToken}
+        generationPending={generationPending}
+        onGenerate={(range) => void handleGenerateOccurrences(range)}
+      />
+
       {generationNotice !== null ? (
         <p
           role="status"
@@ -1551,7 +1575,8 @@ export default function CalendarPage() {
                           >
                             <div className="min-w-0">
                               <p className="text-sm font-semibold text-white truncate">
-                                {occurrence.subjectId}
+                                {subjectsById.get(occurrence.subjectId)?.name ??
+                                  occurrence.subjectId}
                               </p>
                               <p className="mt-1 text-xs text-slate-400">
                                 {occurrence.startTime} – {occurrence.endTime}
@@ -1670,6 +1695,9 @@ export default function CalendarPage() {
                           },
                         );
                       }
+                      // The save succeeded: refresh the summary even if the
+                      // follow-up attendance listing below fails.
+                      setSummaryReloadToken((token) => token + 1);
                       // refresh attendance for selected date
                       const records = await listAttendance(
                         selectedSemester.id,

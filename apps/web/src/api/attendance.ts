@@ -2,9 +2,11 @@ import { z } from "zod";
 import {
   attendancePatchSchema,
   attendanceRecordSchema,
+  attendanceSummaryResponseSchema,
   createAttendanceInputSchema,
   type AttendancePatch,
   type AttendanceRecord,
+  type AttendanceSummary,
   type CreateAttendanceInput,
 } from "@gpa/shared";
 import { request } from "./client";
@@ -55,6 +57,43 @@ export async function createAttendance(
     }),
   );
   return body.record;
+}
+
+export interface AttendanceSummaryQuery {
+  readonly asOf: string;
+  readonly fromDate?: string;
+  readonly toDate?: string;
+  readonly target?: number;
+  readonly subjectId?: string;
+}
+
+/**
+ * Loads a recomputed attendance summary.
+ *
+ * `asOf` is always sent: the browser knows the student's local calendar
+ * date and the server never infers one (D034).
+ */
+export async function getAttendanceSummary(
+  semesterId: string,
+  query: AttendanceSummaryQuery,
+  signal?: AbortSignal,
+): Promise<AttendanceSummary> {
+  const params = new URLSearchParams({ asOf: query.asOf });
+  if (query.fromDate !== undefined) params.set("from", query.fromDate);
+  if (query.toDate !== undefined) params.set("to", query.toDate);
+  if (query.target !== undefined) params.set("target", String(query.target));
+  if (query.subjectId !== undefined) params.set("subjectId", query.subjectId);
+
+  const body = attendanceSummaryResponseSchema.parse(
+    await request(
+      `${attendancePath(semesterId)}/summary?${params.toString()}`,
+      {
+        signal: signal ?? null,
+      },
+    ),
+  );
+
+  return body.summary;
 }
 
 export async function updateAttendance(

@@ -1,7 +1,7 @@
 # Project Progress --- The GPA Project
 
-**Last updated:** 2026-11-22\
-**Current milestone:** P18 --- Attendance marking workflow (implemented; uncommitted)\
+**Last updated:** 2026-11-26\
+**Current milestone:** P19 --- Attendance summaries and percentages (implemented; uncommitted)\
 
 **Overall status:** Runnable foundation with a responsive shell, an
 owner-scoped semester and subject model, authenticated subject,
@@ -93,6 +93,17 @@ regenerated snapshot, so the next migration can be generated.
     consistent with the schema.
 
 -   [x] P18: Attendance marking workflow — authenticated load/create/correct routes, typed web client, day detail panel + compact mark/correct modal in CalendarPage, PATCH semantics preserving omitted fields, empty-patch short-circuit, history via P17 repository. 15 new route tests; 387 API + 74 web tests.
+-   [x] P19: Attendance summaries and percentages — a recomputed
+    `GET /semesters/:semesterId/attendance/summary` route with a required
+    client `asOf`, both-or-neither ranges clamped to semester dates, strict
+    and excused-inclusive percentages, pooled totals that reconcile with
+    subject aggregates, the eleven approved occurrence counts and their
+    invariants, and a conservative four-state target projection. Adds the
+    `AttendanceSummaryPanel` (range toggle, target input, generate-for-range,
+    generated-only notice) and fixes subject labels to show names. Recorded
+    as D038; 62 new API tests (38 domain, 8 repository, 16 route), 15
+    AttendanceSummaryPanel tests and 1 CalendarPage regression test; 449 API
+    + 104 web tests.
 
 ## Foundation as built
 
@@ -101,7 +112,7 @@ regenerated snapshot, so the next migration can be generated.
 -   `apps/web` --- React 19 + Vite 8 + Tailwind 4 + react-router 8.
     Twelve routes: Today, Academics, the subject list and detail screens,
     the weekly timetable editor, the calendar, five planned-module
-    placeholders, and a not-found page; 70 tests. Clerk renders only when
+    placeholders, and a not-found page; 104 tests. Clerk renders only when
     `VITE_CLERK_PUBLISHABLE_KEY` is set, so a keyless build ships no auth
     code (D026).
 -   `apps/web/src/navigation.ts` --- single source of truth for the
@@ -522,8 +533,9 @@ passing.
 -   Institution grading rules unconfirmed; Phase 8 remains blocked
     (D008).
 -   Calendar-date handling (D024) and timetable wall-clock times (D034)
-    are recorded and implemented; the excused-attendance policy (P19)
-    remains open.
+    are recorded and implemented. The attendance policy is now D038:
+    strict headline percentage, excused-inclusive secondary metric, and a
+    conservative target projection with four states.
 -   No PostgreSQL server exists in this workspace, so the migrations
     have only been applied to PGlite, and the managed-provider choice is
     still unconfirmed. `DATABASE_URL` stays optional at boot because no
@@ -541,17 +553,17 @@ passing.
 
 ## Next action
 
-P14 is complete, audited, and verified, but it is uncommitted: commit it
-with explicit paths, including `0003_calendar_date_exceptions.sql` and
-the regenerated `meta/0003_snapshot.json`. Then run `P15` (dated class
-occurrences); do not begin P15 in the same change. The remaining
-follow-ups are non-blocking: dead route branches (a duplicate
-`DayExceptionValidationError` check and a duplicate
-`_sendSlotNotFound`), the subject-delete `ON DELETE RESTRICT` -> 409
-mapping, dedicated UI tests for exception and slot editing, and the
-`(id, semester_id, user_id)` unique target that P15 must add before
-referencing a one-off slot. Clerk and managed PostgreSQL still need real
-configuration before sign-in and server migrations can be verified.
+P19 is implemented and verified but uncommitted. Review it, then commit
+it and P18 with explicit paths; do not begin P20 in the same change.
+P20 (attendance history and corrections) follows. The remaining
+follow-ups are non-blocking: the cancelled-occurrence `PATCH` guard
+(rejected from P19 deliberately, since it would change P18 behavior),
+a `markedUpcomingCount` diagnostic for records on future occurrences, an
+optional `(user_id, semester_id, date)` index if measurement shows the
+summary aggregate needs one, the subject-delete `ON DELETE RESTRICT` ->
+409 mapping, and dedicated UI tests for exception and slot editing.
+Clerk and managed PostgreSQL still need real configuration before
+sign-in and server migrations can be verified.
 
 ## Session log
 

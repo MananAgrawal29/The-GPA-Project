@@ -82,7 +82,7 @@ distinct from dated occurrences.
 
 -   P17 Attendance data model (complete)
 -   P18 Mark attendance (complete)
--   P19 Attendance summaries
+-   P19 Attendance summaries (complete)
 -   P20 Attendance history and corrections
 
 **Preserved requirements carried from the earlier roadmap draft:**

@@ -14,6 +14,17 @@ import {
   updateAttendance,
 } from "./db/attendance-repository.js";
 import {
+  getAttendanceSummaryCounts,
+  getSemesterDateWindow,
+} from "./db/attendance-summary-repository.js";
+import {
+  buildAttendanceTotals,
+  computeAttendanceTarget,
+  parseAttendanceSummaryFilter,
+  resolveAttendanceSummaryRange,
+  sumAttendanceCounts,
+} from "./domain/attendance-summary.js";
+import {
   AttendanceConflictError,
   AttendanceOccurrenceNotSchedulableError,
   AttendanceOwnershipError,
@@ -183,6 +194,104 @@ export function registerAttendanceRoutes(
         throw error;
       }
     };
+
+  // Attendance summary for a range, recomputed from current records.
+  //
+  // Registered before the occurrence-addressed routes so a future
+  // parameterised GET cannot shadow the literal `summary` segment.
+  app.get(
+    "/semesters/:semesterId/attendance/summary",
+    guarded(async (request, response, { userId, database }) => {
+      const semesterId = pathParam(request, "semesterId");
+
+      if (!(await ownsSemester(database, userId, semesterId))) {
+        sendSemesterNotFound(response);
+        return;
+      }
+
+      const parsed = parseAttendanceSummaryFilter(
+        request.query as Record<string, unknown>,
+      );
+
+      if (!parsed.ok) {
+        sendError(
+          response,
+          422,
+          "validation_failed",
+          "Some of those details are not valid.",
+          parsed.issues,
+        );
+        return;
+      }
+
+      const semesterWindow = await getSemesterDateWindow(
+        database,
+        userId,
+        semesterId,
+      );
+
+      if (semesterWindow === null) {
+        sendSemesterNotFound(response);
+        return;
+      }
+
+      const range = resolveAttendanceSummaryRange(
+        parsed.filter,
+        semesterWindow,
+      );
+
+      if (!range.ok) {
+        sendError(response, 422, range.code, range.message, range.issues);
+        return;
+      }
+
+      const rows = await getAttendanceSummaryCounts(
+        database,
+        userId,
+        semesterId,
+        {
+          fromDate: range.fromDate,
+          toDate: range.toDate,
+          asOf: parsed.filter.asOf,
+          ...(parsed.filter.subjectId === undefined
+            ? {}
+            : { subjectId: parsed.filter.subjectId }),
+        },
+      );
+
+      const targetPercent = parsed.filter.target;
+      const totals = buildAttendanceTotals(sumAttendanceCounts(rows));
+      const subjects = rows.map((row) => {
+        const subjectTotals = buildAttendanceTotals(row);
+
+        return {
+          subjectId: row.subjectId,
+          subjectName: row.subjectName,
+          totals: subjectTotals,
+          target:
+            targetPercent === undefined
+              ? null
+              : computeAttendanceTarget(subjectTotals, targetPercent),
+        };
+      });
+
+      response.status(200).json({
+        summary: {
+          semesterId,
+          fromDate: range.fromDate,
+          toDate: range.toDate,
+          asOfDate: parsed.filter.asOf,
+          generatedOnly: true,
+          totals,
+          target:
+            targetPercent === undefined
+              ? null
+              : computeAttendanceTarget(totals, targetPercent),
+          subjects,
+        },
+      });
+    }),
+  );
 
   // Load attendance state for dated occurrences in a range.
   app.get(

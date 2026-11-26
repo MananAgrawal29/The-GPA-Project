@@ -869,3 +869,28 @@ new entries that reference the earlier one.
   throwaway generate reports no changes; `git diff --check` clean.
 
 - **P18 --- Attendance marking workflow (2026-11-22):** Added authenticated, semester-scoped attendance routes (`GET /semesters/:semesterId/attendance`, `POST`, `PATCH /semesters/:semesterId/attendance/:occurrenceId`) reusing the P17 repository and shared schemas, with 401/404/409/422/503 mapping. Added a typed web client and integrated a day detail panel plus a compact mark/correct modal into `CalendarPage`, keeping month grid uncluttered and attendance loading separate from occurrences. Empty patch short-circuits; omitted fields preserved; explicit `note: null` clears; status-only edits preserve the note. Added 15 attendance route tests and kept 387 API tests + 74 web tests green. `pnpm check` exit 0; `drizzle-kit check` clean; throwaway generate reports no changes; `git diff --check` clean.
+
+- **P19 --- Attendance summaries and percentages (2026-11-26):** Added
+  `GET /semesters/:semesterId/attendance/summary`, a read-only, recomputed
+  summary over stored `class_occurrences` and current `attendance_records`.
+  `asOf` is required and supplied by the client (D034); `from`/`to` are
+  both-or-neither, clamped to the semester's dates, and an undated semester
+  without an explicit range returns 422 `semester_dates_required`. Strict
+  `present ÷ marked` is the headline, excused-inclusive is secondary, null
+  percentages are `null` rather than 0%, unmarked is reported but not
+  counted, and cancelled occurrences and their records are excluded (the
+  latter surfaced as `markedCancelledCount`). Removed the ambiguous
+  `scheduledCount` in favour of `totalOccurrenceCount` plus the eleven
+  approved counts and their four invariants; pooled totals are summed from
+  subject rows. Added the optional 1–100 target projection with integer-safe
+  `xmin`, the `no_data`/`achieved`/`reachable`/`unreachable` states, separate
+  `currentlyAtOrAboveTarget`, and explicit null semantics. Added the
+  `AttendanceSummaryPanel` (semester/month toggle, target input, generated-only
+  notice, generate-for-range reusing the existing endpoint), refreshed it after
+  marking and generation, and fixed day-panel subject labels to show names.
+  A range clamped to an empty overlap returns 422 `range_outside_semester`,
+  and subject totals carry only the documented count and percentage fields.
+  No schema change, no migration, no snapshots, no persisted target. Added 62
+  API tests (38 domain, 8 repository, 16 route), 15 AttendanceSummaryPanel
+  tests and 1 CalendarPage regression test; 449 API + 104 web tests.
+  `pnpm check` exit 0; `git diff --check` clean.
