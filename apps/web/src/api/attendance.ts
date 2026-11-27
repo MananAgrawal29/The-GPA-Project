@@ -1,11 +1,13 @@
 import { z } from "zod";
 import {
+  attendanceHistoryResponseSchema,
   attendancePatchSchema,
   attendanceRecordSchema,
   attendanceSummaryResponseSchema,
   createAttendanceInputSchema,
   type AttendancePatch,
   type AttendanceRecord,
+  type AttendanceRecordHistory,
   type AttendanceSummary,
   type CreateAttendanceInput,
 } from "@gpa/shared";
@@ -94,6 +96,19 @@ export async function getAttendanceSummary(
   );
 
   return body.summary;
+}
+
+export async function getAttendanceHistory(
+  semesterId: string,
+  occurrenceId: string,
+  signal?: AbortSignal,
+): Promise<AttendanceRecordHistory[]> {
+  const body = attendanceHistoryResponseSchema.parse(
+    await request(`${attendancePath(semesterId, occurrenceId)}/history`, {
+      signal: signal ?? null,
+    }),
+  );
+  return body.history;
 }
 
 export async function updateAttendance(

@@ -11,6 +11,7 @@ import type { Database } from "./db/client.js";
 import {
   createAttendance,
   listAttendance,
+  listAttendanceHistoryForOccurrence,
   updateAttendance,
 } from "./db/attendance-repository.js";
 import {
@@ -290,6 +291,43 @@ export function registerAttendanceRoutes(
           subjects,
         },
       });
+    }),
+  );
+
+  // Read the append-only history of one occurrence's current record.
+  //
+  // Kept beside the other attribute-addressed routes. A foreign or unknown
+  // occurrence is a 404, never an empty list; an owned but unmarked
+  // occurrence legitimately has no history yet.
+  app.get(
+    "/semesters/:semesterId/attendance/:occurrenceId/history",
+    guarded(async (request, response, { userId, database }) => {
+      const semesterId = pathParam(request, "semesterId");
+      const occurrenceId = pathParam(request, "occurrenceId");
+
+      if (!classOccurrenceIdSchema.safeParse(occurrenceId).success) {
+        sendOccurrenceNotFound(response);
+        return;
+      }
+
+      if (!(await ownsSemester(database, userId, semesterId))) {
+        sendSemesterNotFound(response);
+        return;
+      }
+
+      const history = await listAttendanceHistoryForOccurrence(
+        database,
+        userId,
+        semesterId,
+        occurrenceId,
+      );
+
+      if (history === null) {
+        sendOccurrenceNotFound(response);
+        return;
+      }
+
+      response.status(200).json({ history });
     }),
   );
 

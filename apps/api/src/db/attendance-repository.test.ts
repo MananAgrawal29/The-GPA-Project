@@ -16,6 +16,7 @@ import {
   updateAttendance,
   listAttendance,
   listAttendanceHistory,
+  listAttendanceHistoryForOccurrence,
 } from "./attendance-repository.js";
 import {
   AttendanceConflictError,
@@ -970,5 +971,204 @@ describe("marked_at trigger", () => {
     );
     expect(updated.status).toBe("absent");
     expect(updated.note).toBe("changed");
+  });
+});
+
+describe("attendance history for an occurrence", () => {
+  it("returns null for a foreign semester", async () => {
+    const userA = await seedUser();
+    const userB = await seedUser();
+    const { semester, occurrence } = await seedScheduledOccurrence(userA);
+
+    await createAttendance(db, userA, semester.id, occurrence.id, {
+      occurrenceId: occurrence.id,
+      status: "present",
+      note: null,
+    });
+
+    const history = await listAttendanceHistoryForOccurrence(
+      db,
+      userB,
+      semester.id,
+      occurrence.id,
+    );
+
+    expect(history).toBeNull();
+  });
+
+  it("returns null for an unknown occurrence", async () => {
+    const userId = await seedUser();
+    const { semester } = await seedScheduledOccurrence(userId);
+
+    const history = await listAttendanceHistoryForOccurrence(
+      db,
+      userId,
+      semester.id,
+      "00000000-0000-0000-0000-000000000000",
+    );
+
+    expect(history).toBeNull();
+  });
+
+  it("returns null for an occurrence in another semester", async () => {
+    const userId = await seedUser();
+    const first = await seedScheduledOccurrence(userId);
+    const second = await seedScheduledOccurrence(userId);
+
+    const history = await listAttendanceHistoryForOccurrence(
+      db,
+      userId,
+      first.semester.id,
+      second.occurrence.id,
+    );
+
+    expect(history).toBeNull();
+  });
+
+  it("returns null for invalid ids", async () => {
+    const userId = await seedUser();
+    const { semester, occurrence } = await seedScheduledOccurrence(userId);
+
+    await expect(
+      listAttendanceHistoryForOccurrence(
+        db,
+        userId,
+        "not-a-uuid",
+        occurrence.id,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      listAttendanceHistoryForOccurrence(db, userId, semester.id, "not-a-uuid"),
+    ).resolves.toBeNull();
+  });
+
+  it("returns an empty list for an owned but unmarked occurrence", async () => {
+    const userId = await seedUser();
+    const { semester, occurrence } = await seedScheduledOccurrence(userId);
+
+    const history = await listAttendanceHistoryForOccurrence(
+      db,
+      userId,
+      semester.id,
+      occurrence.id,
+    );
+
+    expect(history).toEqual([]);
+  });
+
+  it("returns the initial mark entry", async () => {
+    const userId = await seedUser();
+    const { semester, occurrence } = await seedScheduledOccurrence(userId);
+
+    const record = await createAttendance(
+      db,
+      userId,
+      semester.id,
+      occurrence.id,
+      {
+        occurrenceId: occurrence.id,
+        status: "present",
+        note: "On time",
+      },
+    );
+
+    const history = await listAttendanceHistoryForOccurrence(
+      db,
+      userId,
+      semester.id,
+      occurrence.id,
+    );
+
+    expect(history).toHaveLength(1);
+    expect(history![0]!.attendanceRecordId).toBe(record.id);
+    expect(history![0]!.previousStatus).toBeNull();
+    expect(history![0]!.previousNote).toBeNull();
+    expect(history![0]!.newStatus).toBe("present");
+    expect(history![0]!.newNote).toBe("On time");
+  });
+
+  it("matches the record-id query for the same record", async () => {
+    const userId = await seedUser();
+    const { semester, occurrence } = await seedScheduledOccurrence(userId);
+
+    const record = await createAttendance(
+      db,
+      userId,
+      semester.id,
+      occurrence.id,
+      { occurrenceId: occurrence.id, status: "present", note: null },
+    );
+
+    await updateAttendance(db, userId, semester.id, occurrence.id, {
+      status: "absent",
+    });
+
+    const byOccurrence = await listAttendanceHistoryForOccurrence(
+      db,
+      userId,
+      semester.id,
+      occurrence.id,
+    );
+    const byRecord = await listAttendanceHistory(
+      db,
+      userId,
+      semester.id,
+      record.id,
+    );
+
+    expect(byOccurrence).toEqual(byRecord);
+  });
+
+  it("returns exact chronological transitions", async () => {
+    const userId = await seedUser();
+    const { semester, occurrence } = await seedScheduledOccurrence(userId);
+
+    await createAttendance(db, userId, semester.id, occurrence.id, {
+      occurrenceId: occurrence.id,
+      status: "present",
+      note: "On time",
+    });
+    await updateAttendance(db, userId, semester.id, occurrence.id, {
+      status: "excused",
+      note: "Doctor",
+    });
+    await updateAttendance(db, userId, semester.id, occurrence.id, {
+      status: "absent",
+      note: "Forgot",
+    });
+    await updateAttendance(db, userId, semester.id, occurrence.id, {
+      note: null,
+    });
+
+    const history = await listAttendanceHistoryForOccurrence(
+      db,
+      userId,
+      semester.id,
+      occurrence.id,
+    );
+
+    expect(
+      history!.map((entry) => [
+        entry.previousStatus,
+        entry.previousNote,
+        entry.newStatus,
+        entry.newNote,
+      ]),
+    ).toEqual([
+      [null, null, "present", "On time"],
+      ["present", "On time", "excused", "Doctor"],
+      ["excused", "Doctor", "absent", "Forgot"],
+      ["absent", "Forgot", "absent", null],
+    ]);
+
+    for (let i = 1; i < history!.length; i++) {
+      const previous = history![i - 1]!;
+      const current = history![i]!;
+      if (previous.changedAt === current.changedAt) {
+        expect(previous.id < current.id).toBe(true);
+      } else {
+        expect(previous.changedAt < current.changedAt).toBe(true);
+      }
+    }
   });
 });

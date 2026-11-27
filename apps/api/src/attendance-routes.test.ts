@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   apiErrorSchema,
+  attendanceHistoryResponseSchema,
   attendanceRecordSchema,
   classOccurrenceSchema,
 } from "@gpa/shared";
@@ -383,5 +384,239 @@ describe("attendance routes", () => {
       { user: userId, body: { status: "absent" } },
     );
     expect(response.status).toBe(404);
+  });
+});
+
+describe("attendance history routes", () => {
+  async function historyCall(
+    user: string | undefined,
+    semesterId: string,
+    occurrenceId: string,
+  ): Promise<{ readonly status: number; readonly json: unknown }> {
+    const response = await fetch(
+      `${baseUrl}/semesters/${semesterId}/attendance/${occurrenceId}/history`,
+      {
+        headers: user === undefined ? {} : { "x-test-user": user },
+      },
+    );
+
+    return {
+      status: response.status,
+      json: (await response.json()) as unknown,
+    };
+  }
+
+  async function seedMarkedOccurrence(userId: string) {
+    await db.insert(schema.users).values({ id: userId }).onConflictDoNothing();
+    const seeded = await seedOccurrence(userId);
+
+    await call("POST", `/semesters/${seeded.semester.id}/attendance`, {
+      user: userId,
+      body: {
+        occurrenceId: seeded.occurrence.id,
+        status: "present",
+        note: "On time",
+      },
+    });
+
+    return seeded;
+  }
+
+  it("requires authentication", async () => {
+    const result = await historyCall(
+      undefined,
+      "00000000-0000-0000-0000-000000000000",
+      "00000000-0000-0000-0000-000000000000",
+    );
+
+    expect(result.status).toBe(401);
+    const body = z
+      .object({ error: apiErrorSchema.shape.error })
+      .parse(result.json);
+    expect(body.error.code).toBe("unauthenticated");
+  });
+
+  it("returns 503 without a database", async () => {
+    const app = createApp({ auth: stubAuth });
+    const noDbServer = app.listen(0);
+    await new Promise<void>((resolve) => noDbServer.once("listening", resolve));
+    const address = noDbServer.address();
+    const port =
+      typeof address === "string" || address === null ? 0 : address.port;
+
+    const response = await fetch(
+      `http://127.0.0.1:${port}/semesters/00000000-0000-0000-0000-000000000000/attendance/00000000-0000-0000-0000-000000000000/history`,
+      { headers: { "x-test-user": "u" } },
+    );
+
+    expect(response.status).toBe(503);
+    await new Promise<void>((resolve) => noDbServer.close(() => resolve()));
+  });
+
+  it("returns 404 for a foreign semester", async () => {
+    const owner = `user_${crypto.randomUUID()}`;
+    const other = `user_${crypto.randomUUID()}`;
+    await db.insert(schema.users).values([{ id: owner }, { id: other }]);
+    const { semester, occurrence } = await seedMarkedOccurrence(owner);
+
+    const result = await historyCall(other, semester.id, occurrence.id);
+
+    expect(result.status).toBe(404);
+    const body = z
+      .object({ error: apiErrorSchema.shape.error })
+      .parse(result.json);
+    expect(body.error.code).toBe("semester_not_found");
+  });
+
+  it("returns 404 for an unknown occurrence", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    await db.insert(schema.users).values({ id: userId });
+    const { semester } = await seedOccurrence(userId);
+
+    const result = await historyCall(
+      userId,
+      semester.id,
+      "00000000-0000-0000-0000-000000000000",
+    );
+
+    expect(result.status).toBe(404);
+    const body = z
+      .object({ error: apiErrorSchema.shape.error })
+      .parse(result.json);
+    expect(body.error.code).toBe("class_occurrence_not_found");
+  });
+
+  it("returns 404 for an occurrence in another semester", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    await db.insert(schema.users).values({ id: userId });
+    const first = await seedOccurrence(userId);
+    const second = await seedOccurrence(userId);
+
+    const result = await historyCall(
+      userId,
+      first.semester.id,
+      second.occurrence.id,
+    );
+
+    expect(result.status).toBe(404);
+    const body = z
+      .object({ error: apiErrorSchema.shape.error })
+      .parse(result.json);
+    expect(body.error.code).toBe("class_occurrence_not_found");
+  });
+
+  it("returns 404 for an invalid occurrence id", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    await db.insert(schema.users).values({ id: userId });
+    const { semester } = await seedOccurrence(userId);
+
+    const result = await historyCall(userId, semester.id, "not-a-uuid");
+
+    expect(result.status).toBe(404);
+  });
+
+  it("returns an empty history for an owned but unmarked occurrence", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    await db.insert(schema.users).values({ id: userId });
+    const { semester, occurrence } = await seedOccurrence(userId);
+
+    const result = await historyCall(userId, semester.id, occurrence.id);
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.json as object)).toEqual(["history"]);
+    const body = attendanceHistoryResponseSchema.parse(result.json);
+    expect(body.history).toEqual([]);
+  });
+
+  it("returns the initial mark entry", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    const { semester, occurrence } = await seedMarkedOccurrence(userId);
+
+    const result = await historyCall(userId, semester.id, occurrence.id);
+
+    expect(result.status).toBe(200);
+    const body = attendanceHistoryResponseSchema.parse(result.json);
+    expect(body.history).toHaveLength(1);
+    expect(body.history[0]!.previousStatus).toBeNull();
+    expect(body.history[0]!.previousNote).toBeNull();
+    expect(body.history[0]!.newStatus).toBe("present");
+    expect(body.history[0]!.newNote).toBe("On time");
+    expect(body.history[0]!.actorUserId).toBe(userId);
+    expect(body.history[0]!.userId).toBe(userId);
+    expect(body.history[0]!.semesterId).toBe(semester.id);
+  });
+
+  it("returns exact chronological transitions", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    const { semester, occurrence } = await seedMarkedOccurrence(userId);
+
+    await call(
+      "PATCH",
+      `/semesters/${semester.id}/attendance/${occurrence.id}`,
+      { user: userId, body: { status: "excused", note: "Doctor" } },
+    );
+    await call(
+      "PATCH",
+      `/semesters/${semester.id}/attendance/${occurrence.id}`,
+      { user: userId, body: { status: "absent", note: "Forgot" } },
+    );
+    await call(
+      "PATCH",
+      `/semesters/${semester.id}/attendance/${occurrence.id}`,
+      { user: userId, body: { note: null } },
+    );
+
+    const result = await historyCall(userId, semester.id, occurrence.id);
+
+    expect(result.status).toBe(200);
+    const body = attendanceHistoryResponseSchema.parse(result.json);
+    expect(
+      body.history.map((entry) => [
+        entry.previousStatus,
+        entry.previousNote,
+        entry.newStatus,
+        entry.newNote,
+      ]),
+    ).toEqual([
+      [null, null, "present", "On time"],
+      ["present", "On time", "excused", "Doctor"],
+      ["excused", "Doctor", "absent", "Forgot"],
+      ["absent", "Forgot", "absent", null],
+    ]);
+  });
+
+  it("returns only the documented fields", async () => {
+    const userId = `user_${crypto.randomUUID()}`;
+    const { semester, occurrence } = await seedMarkedOccurrence(userId);
+
+    const result = await historyCall(userId, semester.id, occurrence.id);
+
+    expect(result.status).toBe(200);
+    const json = result.json as { history: Record<string, unknown>[] };
+    expect(Object.keys(json)).toEqual(["history"]);
+    expect(Object.keys(json.history[0]!).sort()).toEqual([
+      "actorUserId",
+      "attendanceRecordId",
+      "changedAt",
+      "id",
+      "newNote",
+      "newStatus",
+      "previousNote",
+      "previousStatus",
+      "semesterId",
+      "userId",
+    ]);
+  });
+
+  it("does not disclose another user's history", async () => {
+    const owner = `user_${crypto.randomUUID()}`;
+    const other = `user_${crypto.randomUUID()}`;
+    await db.insert(schema.users).values([{ id: owner }, { id: other }]);
+    const { semester, occurrence } = await seedMarkedOccurrence(owner);
+
+    const result = await historyCall(other, semester.id, occurrence.id);
+
+    expect(result.status).toBe(404);
+    expect(result.json).not.toHaveProperty("history");
   });
 });

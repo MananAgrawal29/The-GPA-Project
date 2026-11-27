@@ -99,6 +99,7 @@ export {
   attendanceIdSchema,
   attendanceRecordSchema,
   attendanceRecordHistorySchema,
+  attendanceHistoryResponseSchema,
   attendanceListFilterSchema,
   type AttendanceStatus,
   type AttendanceRecordFields,
@@ -106,6 +107,7 @@ export {
   type AttendancePatch,
   type AttendanceRecord,
   type AttendanceRecordHistory,
+  type AttendanceHistoryResponse,
   type AttendanceListFilter,
 } from "./attendance.js";
 

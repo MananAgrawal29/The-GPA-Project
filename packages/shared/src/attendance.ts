@@ -89,6 +89,15 @@ export type AttendanceRecordHistory = z.infer<
   typeof attendanceRecordHistorySchema
 >;
 
+/** Response envelope for one occurrence's append-only attendance history. */
+export const attendanceHistoryResponseSchema = z.object({
+  history: z.array(attendanceRecordHistorySchema),
+});
+
+export type AttendanceHistoryResponse = z.infer<
+  typeof attendanceHistoryResponseSchema
+>;
+
 /** Range filter for listing attendance records. */
 export const attendanceListFilterSchema = z.object({
   fromDate: calendarDateSchema.optional(),

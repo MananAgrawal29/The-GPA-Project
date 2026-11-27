@@ -369,3 +369,53 @@ export async function listAttendanceHistory(
 
   return rows.map(toHistory);
 }
+
+/**
+ * Reads the history of one occurrence's current attendance record.
+ *
+ * Returns `null` when the occurrence is invalid, missing, or owned by
+ * someone else, so the caller can answer 404 without disclosing which.
+ * An owned occurrence that has never been marked has no record and no
+ * history, which is a legitimate empty list rather than a miss.
+ * Ordering is inherited from `listAttendanceHistory`.
+ */
+export async function listAttendanceHistoryForOccurrence(
+  db: Database,
+  userId: string,
+  semesterId: string,
+  occurrenceId: string,
+): Promise<AttendanceRecordHistory[] | null> {
+  if (!canNameSemester(semesterId) || !canNameSemester(occurrenceId)) {
+    return null;
+  }
+
+  const [occurrence] = await db
+    .select({ id: classOccurrences.id })
+    .from(classOccurrences)
+    .where(
+      and(
+        eq(classOccurrences.id, occurrenceId),
+        eq(classOccurrences.semesterId, semesterId),
+        eq(classOccurrences.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  if (occurrence === undefined) return null;
+
+  const [record] = await db
+    .select({ id: attendanceRecords.id })
+    .from(attendanceRecords)
+    .where(
+      and(
+        eq(attendanceRecords.occurrenceId, occurrenceId),
+        eq(attendanceRecords.semesterId, semesterId),
+        eq(attendanceRecords.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  if (record === undefined) return [];
+
+  return listAttendanceHistory(db, userId, semesterId, record.id);
+}
