@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -41,10 +42,14 @@ import {
 } from "../api/class-occurrences";
 import {
   createAttendance,
+  getAttendanceHistory,
   listAttendance,
   updateAttendance,
 } from "../api/attendance";
 import type { AttendanceRecord, AttendanceStatus } from "@gpa/shared";
+import AttendanceHistory, {
+  type AttendanceHistoryView,
+} from "../components/AttendanceHistory";
 import AttendanceSummaryPanel from "../components/AttendanceSummaryPanel";
 import PageHeader from "../components/PageHeader";
 
@@ -369,6 +374,21 @@ function weekdayIndexFromIsoDate(iso: string): number {
 type _ExceptionFormMode = "create" | "edit";
 type _SlotFormMode = "create" | "edit";
 
+/** The occurrence whose history a cache entry belongs to. */
+interface HistoryTarget {
+  readonly semesterId: string;
+  readonly occurrenceId: string;
+}
+
+/**
+ * Cache key for one occurrence's history. The semester is part of the key so
+ * a cached entry can never be shown for the same id in another semester, and
+ * the occurrence id is what the day panel looks up.
+ */
+function historyCacheKey(target: HistoryTarget): string {
+  return `${target.semesterId}:${target.occurrenceId}`;
+}
+
 interface ExceptionFormValues {
   date: string;
   kind: "holiday" | "special_schedule";
@@ -432,6 +452,19 @@ export default function CalendarPage() {
   const [markIssues, setMarkIssues] = useState<readonly FieldIssue[]>([]);
   const [occurrencesReloadToken, setOccurrencesReloadToken] = useState(0);
   const [summaryReloadToken, setSummaryReloadToken] = useState(0);
+  const [historyCache, setHistoryCache] = useState<
+    ReadonlyMap<string, AttendanceHistoryView>
+  >(new Map());
+  const [expandedHistory, setExpandedHistory] = useState<
+    ReadonlyMap<string, HistoryTarget>
+  >(new Map());
+  const historyRequests = useRef(
+    new Map<
+      string,
+      { readonly controller: AbortController; readonly token: number }
+    >(),
+  );
+  const historyRequestSeq = useRef(0);
   const [generationPending, setGenerationPending] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
@@ -556,6 +589,10 @@ export default function CalendarPage() {
     setSelectedExceptionId(null);
     setExceptionFormOpen(false);
     setSlotFormOpen(false);
+    // History is cached per semester and occurrence. Clearing the expansion
+    // (not the cache) keeps the other semester's entries available and stops
+    // it loading history for a semester that is no longer shown.
+    setExpandedHistory(new Map());
     setOccurrencesView({ kind: "loading" });
 
     const next = new URLSearchParams(searchParams);
@@ -652,6 +689,63 @@ export default function CalendarPage() {
   function reloadOccurrences(): void {
     setOccurrencesView({ kind: "loading" });
     setOccurrencesReloadToken((token) => token + 1);
+  }
+
+  /** Expand or collapse one occurrence's timeline. */
+  function toggleHistory(target: HistoryTarget): void {
+    const key = historyCacheKey(target);
+
+    setExpandedHistory((current) => {
+      const next = new Map(current);
+
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.set(key, target);
+      }
+
+      return next;
+    });
+  }
+
+  /** Drops a cached error so the expanded timeline loads again. */
+  function retryHistory(target: HistoryTarget): void {
+    const key = historyCacheKey(target);
+
+    setHistoryCache((current) => {
+      if (!current.has(key)) return current;
+
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+  }
+
+  /**
+   * Marks one occurrence's cached history as stale after a saved correction.
+   * An expanded timeline refetches at once; a collapsed one fetches on its
+   * next expansion. An in-flight request is aborted so its response cannot
+   * repopulate the invalidated entry.
+   *
+   * The cache map is replaced even when this key had no cached result: an
+   * invalidation during a first load aborts that request, and the new map
+   * identity is what makes the reconciliation effect run again and start a
+   * fresh request instead of leaving the expanded timeline loading forever.
+   */
+  function invalidateHistory(semesterId: string, occurrenceId: string): void {
+    const key = historyCacheKey({ semesterId, occurrenceId });
+    const request = historyRequests.current.get(key);
+
+    if (request !== undefined) {
+      request.controller.abort();
+      historyRequests.current.delete(key);
+    }
+
+    setHistoryCache((current) => {
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
   }
 
   async function handleGenerateOccurrences(
@@ -1186,6 +1280,68 @@ export default function CalendarPage() {
     };
   }, [selectedSemester, selectedDate]);
 
+  // Loads history for every expanded occurrence that has no cached result,
+  // and aborts requests the user collapsed. A per-key token makes a response
+  // from an aborted or superseded request a no-op.
+  useEffect(() => {
+    const requests = historyRequests.current;
+
+    function load(key: string, target: HistoryTarget): void {
+      const controller = new AbortController();
+      const token = (historyRequestSeq.current += 1);
+      requests.set(key, { controller, token });
+
+      getAttendanceHistory(
+        target.semesterId,
+        target.occurrenceId,
+        controller.signal,
+      )
+        .then((history) => {
+          if (requests.get(key)?.token !== token) return;
+          requests.delete(key);
+          setHistoryCache((current) =>
+            new Map(current).set(key, { kind: "ready", history }),
+          );
+        })
+        .catch((error: unknown) => {
+          if (requests.get(key)?.token !== token) return;
+          requests.delete(key);
+          setHistoryCache((current) =>
+            new Map(current).set(key, {
+              kind: "error",
+              message:
+                error instanceof ApiRequestError
+                  ? error.message
+                  : "Could not load attendance history.",
+            }),
+          );
+        });
+    }
+
+    for (const [key, target] of expandedHistory) {
+      if (historyCache.has(key) || requests.has(key)) continue;
+      load(key, target);
+    }
+
+    for (const [key, request] of requests) {
+      if (expandedHistory.has(key)) continue;
+      request.controller.abort();
+      requests.delete(key);
+    }
+  }, [expandedHistory, historyCache]);
+
+  // Abort anything still in flight when the page unmounts.
+  useEffect(() => {
+    const requests = historyRequests.current;
+
+    return () => {
+      for (const request of requests.values()) {
+        request.controller.abort();
+      }
+      requests.clear();
+    };
+  }, []);
+
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -1568,37 +1724,70 @@ export default function CalendarPage() {
                                   ? "Absent"
                                   : "Excused";
                         const disabled = occurrence.status === "cancelled";
+                        const historyTarget: HistoryTarget = {
+                          semesterId: selectedSemester.id,
+                          occurrenceId: occurrence.id,
+                        };
+                        const occurrenceHistoryKey =
+                          historyCacheKey(historyTarget);
                         return (
                           <li
                             key={occurrence.id}
-                            className="rounded-lg border border-slate-700 bg-slate-950/50 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                            className="rounded-lg border border-slate-700 bg-slate-950/50 p-3"
                           >
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-white truncate">
-                                {subjectsById.get(occurrence.subjectId)?.name ??
-                                  occurrence.subjectId}
-                              </p>
-                              <p className="mt-1 text-xs text-slate-400">
-                                {occurrence.startTime} – {occurrence.endTime}
-                              </p>
-                              <span className="inline-flex mt-1.5 items-center rounded-full border border-slate-600 px-2 py-0.5 text-xs font-medium text-slate-200">
-                                {stateLabel}
-                              </span>
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-white truncate">
+                                  {subjectsById.get(occurrence.subjectId)
+                                    ?.name ?? occurrence.subjectId}
+                                </p>
+                                <p className="mt-1 text-xs text-slate-400">
+                                  {occurrence.startTime} – {occurrence.endTime}
+                                </p>
+                                <span className="inline-flex mt-1.5 items-center rounded-full border border-slate-600 px-2 py-0.5 text-xs font-medium text-slate-200">
+                                  {stateLabel}
+                                </span>
+                                {record === undefined ||
+                                record.note === null ? null : (
+                                  <p className="mt-1 text-xs leading-relaxed break-words text-slate-400">
+                                    Note: {record.note}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => {
+                                  setMarkingOccurrence(occurrence);
+                                  setMarkStatus(record?.status ?? "present");
+                                  setMarkNote(record?.note ?? "");
+                                  setMarkIssues([]);
+                                  setMarkError(null);
+                                }}
+                                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {record === undefined ? "Mark" : "Edit"}
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              disabled={disabled}
-                              onClick={() => {
-                                setMarkingOccurrence(occurrence);
-                                setMarkStatus(record?.status ?? "present");
-                                setMarkNote(record?.note ?? "");
-                                setMarkIssues([]);
-                                setMarkError(null);
-                              }}
-                              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              {record === undefined ? "Mark" : "Edit"}
-                            </button>
+                            {record === undefined ? null : (
+                              <AttendanceHistory
+                                subjectName={
+                                  subjectsById.get(occurrence.subjectId)
+                                    ?.name ?? occurrence.subjectId
+                                }
+                                occurrenceId={occurrence.id}
+                                expanded={expandedHistory.has(
+                                  occurrenceHistoryKey,
+                                )}
+                                view={
+                                  historyCache.get(occurrenceHistoryKey) ?? {
+                                    kind: "loading",
+                                  }
+                                }
+                                onToggle={() => toggleHistory(historyTarget)}
+                                onRetry={() => retryHistory(historyTarget)}
+                              />
+                            )}
                           </li>
                         );
                       },
@@ -1679,21 +1868,31 @@ export default function CalendarPage() {
                       const existing = attendanceByOccurrence.get(
                         markingOccurrence.id,
                       );
+                      const note = markNote === "" ? null : markNote;
                       if (existing === undefined) {
                         await createAttendance(selectedSemester.id, {
                           occurrenceId: markingOccurrence.id,
                           status: markStatus,
-                          note: markNote === "" ? null : markNote,
+                          note,
                         });
                       } else {
                         await updateAttendance(
                           selectedSemester.id,
                           markingOccurrence.id,
-                          {
-                            status: markStatus,
-                            note: markNote === "" ? null : markNote,
-                          },
+                          { status: markStatus, note },
                         );
+                        // The API writes no history row for a no-op edit, so
+                        // only a save that changed the record invalidates the
+                        // cached timeline.
+                        if (
+                          existing.status !== markStatus ||
+                          existing.note !== note
+                        ) {
+                          invalidateHistory(
+                            selectedSemester.id,
+                            markingOccurrence.id,
+                          );
+                        }
                       }
                       // The save succeeded: refresh the summary even if the
                       // follow-up attendance listing below fails.

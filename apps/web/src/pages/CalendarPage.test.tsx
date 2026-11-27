@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { act } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -15,6 +16,7 @@ import type {
   Subject,
   ClassOccurrence,
   AttendanceRecord,
+  AttendanceRecordHistory,
   AttendanceStatus,
   AttendanceSummary,
 } from "@gpa/shared";
@@ -144,6 +146,9 @@ interface FakeApiOptions {
   readonly failOccurrences?: Response;
   readonly failGenerateOccurrences?: Response;
   readonly attendance?: readonly AttendanceRecord[];
+  readonly history?: Readonly<
+    Record<string, readonly AttendanceRecordHistory[]>
+  >;
   readonly summary?: AttendanceSummary;
   readonly failSummary?: Response;
   readonly failAttendance?: Response;
@@ -164,6 +169,12 @@ function installFakeApi(options: FakeApiOptions = {}) {
   let slots = [...(options.slots ?? [])];
   const subjects = [...(options.subjects ?? [])];
   const attendance = [...(options.attendance ?? [])];
+  const history = new Map<string, AttendanceRecordHistory[]>(
+    Object.entries(options.history ?? {}).map(([occurrenceId, entries]) => [
+      occurrenceId,
+      [...entries],
+    ]),
+  );
 
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -667,6 +678,34 @@ function installFakeApi(options: FakeApiOptions = {}) {
         });
       }
 
+      const attendanceHistoryMatch =
+        /^\/semesters\/([^/]+)\/attendance\/([^/]+)\/history$/.exec(url);
+
+      if (attendanceHistoryMatch !== null && method === "GET") {
+        const semesterId = decodeURIComponent(attendanceHistoryMatch[1] ?? "");
+        const occurrenceId = decodeURIComponent(
+          attendanceHistoryMatch[2] ?? "",
+        );
+        // Mirrors the API: an occurrence id is only valid inside its own
+        // semester, so a mismatched pair is a 404 rather than empty history.
+        const occurrence = (options.occurrences ?? []).find(
+          (candidate) =>
+            candidate.id === occurrenceId &&
+            candidate.semesterId === semesterId,
+        );
+
+        if (occurrence === undefined) {
+          return errorResponse(
+            "class_occurrence_not_found",
+            "That class occurrence does not exist, or it belongs to someone else.",
+            undefined,
+            404,
+          );
+        }
+
+        return jsonResponse({ history: history.get(occurrenceId) ?? [] });
+      }
+
       const attendanceListMatch =
         /^\/semesters\/([^/]+)\/attendance(?:\?.*)?$/.exec(url);
 
@@ -720,6 +759,22 @@ function installFakeApi(options: FakeApiOptions = {}) {
           );
 
           attendance.push(created);
+
+          history.set(created.occurrenceId, [
+            ...(history.get(created.occurrenceId) ?? []),
+            {
+              id: crypto.randomUUID(),
+              attendanceRecordId: created.id,
+              semesterId,
+              userId: created.userId,
+              actorUserId: created.userId,
+              previousStatus: null,
+              previousNote: null,
+              newStatus: created.status,
+              newNote: created.note,
+              changedAt: "2026-11-24T09:20:00.000Z",
+            },
+          ]);
 
           return jsonResponse({ record: created }, 201);
         }
@@ -779,6 +834,28 @@ function installFakeApi(options: FakeApiOptions = {}) {
           };
 
           attendance[index] = updated;
+
+          // Mirrors the API: a no-op edit writes no history row.
+          if (
+            existing.status !== updated.status ||
+            existing.note !== updated.note
+          ) {
+            history.set(occurrenceId, [
+              ...(history.get(occurrenceId) ?? []),
+              {
+                id: crypto.randomUUID(),
+                attendanceRecordId: updated.id,
+                semesterId,
+                userId: updated.userId,
+                actorUserId: updated.userId,
+                previousStatus: existing.status,
+                previousNote: existing.note,
+                newStatus: updated.status,
+                newNote: updated.note,
+                changedAt: "2026-11-26T16:15:00.000Z",
+              },
+            ]);
+          }
 
           return jsonResponse({ record: updated });
         }
@@ -2236,6 +2313,982 @@ describe("calendar page: attendance marking", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Saving…" })).toBeNull(),
     );
+  });
+});
+
+describe("calendar page: attendance history", () => {
+  const OCCURRENCE_DATE = "2026-10-15";
+  const OCCURRENCE_ID = "00000000-0000-4000-8000-000000000501";
+  const HISTORY_PATH = /\/attendance\/[^/?]+\/history$/;
+
+  function makeHistoryEntry(
+    occurrenceId: string,
+    overrides: Partial<AttendanceRecordHistory> = {},
+  ): AttendanceRecordHistory {
+    return {
+      id: overrides.id ?? crypto.randomUUID(),
+      attendanceRecordId: "00000000-0000-4000-8000-000000000601",
+      semesterId: SEMESTER_ONE.id,
+      userId: "user_test",
+      actorUserId: "user_test",
+      previousStatus: null,
+      previousNote: null,
+      newStatus: "present",
+      newNote: null,
+      changedAt: "2026-11-24T09:20:00.000Z",
+      ...overrides,
+    };
+  }
+
+  function historyRequestCount(api: {
+    readonly calls: readonly RecordedCall[];
+  }): number {
+    return api.calls.filter(
+      (call) => call.method === "GET" && HISTORY_PATH.test(call.url),
+    ).length;
+  }
+
+  function clickDay(day: number): void {
+    const cell = Array.from(
+      screen.getByRole("grid").querySelectorAll("[role='gridcell']"),
+    ).find(
+      (candidate) =>
+        candidate.querySelector("span")?.textContent === String(day),
+    );
+
+    if (cell === undefined) {
+      throw new Error(`No grid cell for day ${day}.`);
+    }
+
+    fireEvent.click(cell);
+  }
+
+  function regionOf(disclosure: HTMLElement): HTMLElement {
+    const id = disclosure.getAttribute("aria-controls");
+    const region = id === null ? null : document.getElementById(id);
+
+    if (region === null) {
+      throw new Error("The history region is missing.");
+    }
+
+    return region;
+  }
+
+  async function openDayPanel(): Promise<void> {
+    await screen.findByText("Calendar");
+    await showMonthOf(OCCURRENCE_DATE);
+    const badge = await screen.findByText("1 dated class");
+    const cell = badge.closest("[role='gridcell']") as HTMLElement;
+    fireEvent.click(cell);
+    await screen.findByText(OCCURRENCE_DATE);
+    await waitFor(() => {
+      expect(screen.queryByText("Loading attendance…")).toBeNull();
+    });
+  }
+
+  function renderDay(
+    options: {
+      readonly historyEntries?: readonly AttendanceRecordHistory[];
+      readonly marked?: boolean;
+      readonly failUpdateAttendance?: Response;
+      readonly status?: AttendanceStatus;
+      readonly note?: string | null;
+    } = {},
+  ) {
+    const occurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    const marked = options.marked ?? true;
+    const api = installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [occurrence],
+      attendance: marked
+        ? [
+            makeAttendanceRecord(occurrence.id, {
+              status: options.status ?? "present",
+              note: options.note ?? null,
+            }),
+          ]
+        : [],
+      ...(options.historyEntries === undefined
+        ? {}
+        : { history: { [occurrence.id]: options.historyEntries } }),
+      ...(options.failUpdateAttendance === undefined
+        ? {}
+        : { failUpdateAttendance: options.failUpdateAttendance }),
+    });
+    const rendered = renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+
+    return { occurrence, api, rendered };
+  }
+
+  async function openDisclosure(): Promise<HTMLElement> {
+    const disclosure = await screen.findByRole("button", {
+      name: /Attendance history/,
+    });
+    fireEvent.click(disclosure);
+    return disclosure;
+  }
+
+  async function saveStatusChange(status: "present" | "absent" | "excused") {
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialogHeading = await screen.findByText("Mark attendance");
+    const dialog = within(dialogHeading.parentElement as HTMLElement);
+    fireEvent.click(dialog.getByRole("button", { name: status }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+  }
+
+  it("shows a disclosure for a marked occurrence", async () => {
+    renderDay();
+    await openDayPanel();
+
+    const disclosure = await screen.findByRole("button", {
+      name: /Attendance history/,
+    });
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure.getAttribute("aria-controls")).toBe(
+      `attendance-history-${OCCURRENCE_ID}`,
+    );
+    expect(disclosure.getAttribute("aria-label")).toBe(
+      "Attendance history for Physics",
+    );
+  });
+
+  it("does not show a disclosure for an unmarked occurrence", async () => {
+    renderDay({ marked: false });
+    await openDayPanel();
+
+    expect(await screen.findByText("Unmarked")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Attendance history/ }),
+    ).toBeNull();
+  });
+
+  it("fetches history on the first expansion only", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+    });
+    await openDayPanel();
+    expect(historyRequestCount(api)).toBe(0);
+
+    const disclosure = await openDisclosure();
+
+    expect(await screen.findByText("Marked Present")).toBeTruthy();
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(historyRequestCount(api)).toBe(1);
+  });
+
+  it("reuses cached history when the disclosure is reopened", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+    });
+    await openDayPanel();
+
+    const disclosure = await openDisclosure();
+    await screen.findByText("Marked Present");
+
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(disclosure);
+    expect(
+      await within(regionOf(disclosure)).findByText("Marked Present"),
+    ).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+  });
+
+  it("renders multiple entries oldest first", async () => {
+    const { api } = renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID),
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "excused",
+          changedAt: "2026-11-25T11:30:00.000Z",
+        }),
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "excused",
+          newStatus: "absent",
+          changedAt: "2026-11-26T16:15:00.000Z",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    await within(regionOf(disclosure)).findByText("Marked Present");
+
+    const entries = within(regionOf(disclosure)).getAllByRole("listitem");
+    expect(entries).toHaveLength(3);
+    expect(entries[0]?.textContent).toContain("Marked Present");
+    expect(entries[1]?.textContent).toContain("Changed Present to Excused");
+    expect(entries[2]?.textContent).toContain("Changed Excused to Absent");
+    expect(historyRequestCount(api)).toBe(1);
+  });
+
+  it("renders the initial mark", async () => {
+    renderDay({ historyEntries: [makeHistoryEntry(OCCURRENCE_ID)] });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+
+    expect(
+      await within(regionOf(disclosure)).findByText("Marked Present"),
+    ).toBeTruthy();
+  });
+
+  it("renders a status correction", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "excused",
+          changedAt: "2026-11-25T11:30:00.000Z",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+
+    expect(
+      await within(regionOf(disclosure)).findByText(
+        "Changed Present to Excused",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("renders a note that was added", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          newNote: "Doctor's appointment",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+
+    expect(
+      await within(regionOf(disclosure)).findByText(
+        "Note added: Doctor's appointment",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("renders a changed note with both notes available", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "excused",
+          previousNote: "Doctor's appointment",
+          newNote: "Rescheduled",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+
+    const note = await within(regionOf(disclosure)).findByText(/^Note changed/);
+    expect(note.textContent).toContain("Doctor's appointment");
+    expect(note.textContent).toContain("Rescheduled");
+  });
+
+  it("renders a cleared note", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "excused",
+          previousNote: "Doctor's appointment",
+          newNote: null,
+        }),
+      ],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+
+    const note = await within(regionOf(disclosure)).findByText(/^Note cleared/);
+    expect(note.textContent).toContain("Doctor's appointment");
+  });
+
+  it("omits the note line when the note did not change", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "excused",
+          previousNote: "kept",
+          newNote: "kept",
+        }),
+      ],
+      note: "kept",
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    const region = regionOf(disclosure);
+
+    expect(
+      await within(region).findByText("Changed Present to Excused"),
+    ).toBeTruthy();
+    expect(within(region).queryByText(/^Note /)).toBeNull();
+  });
+
+  it("renders a note-only addition without a status sentence", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "present",
+          newNote: "Doctor's appointment",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const region = regionOf(await openDisclosure());
+
+    expect(
+      await within(region).findByText("Note added: Doctor's appointment"),
+    ).toBeTruthy();
+    expect(within(region).queryByText(/^Changed /)).toBeNull();
+  });
+
+  it("renders a note-only change without a status sentence", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "present",
+          previousNote: "Doctor's appointment",
+          newNote: "Rescheduled",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const region = regionOf(await openDisclosure());
+
+    const note = await within(region).findByText(/^Note changed/);
+    expect(note.textContent).toContain("Doctor's appointment");
+    expect(note.textContent).toContain("Rescheduled");
+    expect(within(region).queryByText(/^Changed /)).toBeNull();
+  });
+
+  it("renders a note-only clearing without a status sentence", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "present",
+          previousNote: "Doctor's appointment",
+          newNote: null,
+        }),
+      ],
+    });
+    await openDayPanel();
+    const region = regionOf(await openDisclosure());
+
+    const note = await within(region).findByText(/^Note cleared/);
+    expect(note.textContent).toContain("Doctor's appointment");
+    expect(within(region).queryByText(/^Changed /)).toBeNull();
+  });
+
+  it("does not describe an entry with no visible change", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "present",
+          previousNote: "kept",
+          newNote: "kept",
+        }),
+      ],
+      note: "kept",
+    });
+    await openDayPanel();
+    const region = regionOf(await openDisclosure());
+
+    expect(await within(region).findByText("No change recorded")).toBeTruthy();
+    expect(within(region).queryByText(/^Changed /)).toBeNull();
+    expect(within(region).queryByText(/^Note /)).toBeNull();
+  });
+
+  it("treats a whitespace-only note as absent", async () => {
+    renderDay({
+      historyEntries: [
+        makeHistoryEntry(OCCURRENCE_ID, {
+          previousStatus: "present",
+          newStatus: "present",
+          newNote: "   ",
+        }),
+      ],
+    });
+    await openDayPanel();
+    const region = regionOf(await openDisclosure());
+
+    expect(await within(region).findByText("No change recorded")).toBeTruthy();
+    expect(within(region).queryByText(/Note added/)).toBeNull();
+  });
+
+  it("formats each timestamp with its exact instant", async () => {
+    const changedAt = "2026-11-24T09:20:00.000Z";
+    renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID, { changedAt })],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    const region = regionOf(disclosure);
+    await within(region).findByText("Marked Present");
+
+    const instant = new Date(changedAt);
+    const expectedDate = new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(instant);
+    const expectedTime = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(instant);
+
+    const time = region.querySelector("time");
+    expect(time).not.toBeNull();
+    expect(time?.getAttribute("dateTime")).toBe(changedAt);
+    expect(time?.textContent).toBe(`${expectedDate} · ${expectedTime}`);
+    expect(time?.textContent).toMatch(/\d{1,2}:\d{2}/);
+  });
+
+  it("shows a loading state while history loads", async () => {
+    let resolveHistory: ((value: Response) => void) | undefined;
+    let historyAttempts = 0;
+    const entry = makeHistoryEntry(OCCURRENCE_ID);
+    renderDay();
+    const baseFetch = globalThis.fetch as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (HISTORY_PATH.test(String(input))) {
+          historyAttempts += 1;
+
+          return new Promise<Response>((resolve) => {
+            resolveHistory = resolve;
+          });
+        }
+
+        return baseFetch(input, init);
+      }),
+    );
+
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    const region = regionOf(disclosure);
+    const status = within(disclosure.parentElement as HTMLElement).getByRole(
+      "status",
+    );
+
+    await waitFor(() =>
+      expect(status.textContent).toBe("Loading attendance history…"),
+    );
+    expect(region.getAttribute("aria-busy")).toBe("true");
+    expect(historyAttempts).toBe(1);
+
+    resolveHistory?.(jsonResponse({ history: [entry] }));
+
+    expect(await within(region).findByText("Marked Present")).toBeTruthy();
+    expect(region.getAttribute("aria-busy")).toBe("false");
+    expect(status.textContent).toBe("");
+  });
+
+  it("shows an empty history state", async () => {
+    renderDay({ historyEntries: [] });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+
+    expect(
+      await within(regionOf(disclosure)).findByText(
+        "No attendance history recorded yet.",
+      ),
+    ).toBeTruthy();
+    expect(disclosure.textContent).toContain("Attendance history (0)");
+  });
+
+  it("shows an error state and retries", async () => {
+    let historyAttempts = 0;
+    const entry = makeHistoryEntry(OCCURRENCE_ID);
+    renderDay();
+    const baseFetch = globalThis.fetch as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (HISTORY_PATH.test(String(input))) {
+          historyAttempts += 1;
+
+          if (historyAttempts === 1) {
+            return errorResponse(
+              "unavailable",
+              "Attendance history is unavailable.",
+              undefined,
+              503,
+            );
+          }
+
+          return jsonResponse({ history: [entry] });
+        }
+
+        return baseFetch(input, init);
+      }),
+    );
+
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    const region = regionOf(disclosure);
+
+    const alert = await within(region).findByRole("alert");
+    expect(alert.textContent).toContain("Attendance history is unavailable.");
+    expect(historyAttempts).toBe(1);
+
+    fireEvent.click(within(region).getByRole("button", { name: "Retry" }));
+
+    expect(await within(region).findByText("Marked Present")).toBeTruthy();
+    expect(historyAttempts).toBe(2);
+  });
+
+  it("refreshes an expanded timeline after a successful correction", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    await screen.findByText("Marked Present");
+    expect(historyRequestCount(api)).toBe(1);
+
+    await saveStatusChange("absent");
+
+    expect(await screen.findByText("Changed Present to Absent")).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(2);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("refreshes a collapsed timeline on its next expansion", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    await screen.findByText("Marked Present");
+    fireEvent.click(disclosure);
+    expect(historyRequestCount(api)).toBe(1);
+
+    await saveStatusChange("absent");
+    await waitFor(() =>
+      expect(screen.queryByText("Mark attendance")).toBeNull(),
+    );
+    expect(historyRequestCount(api)).toBe(1);
+
+    const reopened = screen.getByRole("button", {
+      name: /Attendance history/,
+    });
+    fireEvent.click(reopened);
+
+    expect(await screen.findByText("Changed Present to Absent")).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(2);
+  });
+
+  it("refetches an expanded timeline when a correction lands mid-load", async () => {
+    const historyResolvers: Array<(value: Response) => void> = [];
+    const signals: Array<AbortSignal | undefined> = [];
+    renderDay();
+    const baseFetch = globalThis.fetch as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (HISTORY_PATH.test(String(input))) {
+          signals.push(init?.signal ?? undefined);
+
+          return new Promise<Response>((resolve) => {
+            historyResolvers.push(resolve);
+          });
+        }
+
+        return baseFetch(input, init);
+      }),
+    );
+
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    expect(signals).toHaveLength(1);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+
+    // A genuine correction while the first history load is still pending.
+    await saveStatusChange("absent");
+
+    await waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+
+    // The superseded response must not render or replace the pending one.
+    await act(async () => {
+      historyResolvers[0]?.(
+        jsonResponse({
+          history: [makeHistoryEntry(OCCURRENCE_ID, { newStatus: "excused" })],
+        }),
+      );
+    });
+
+    expect(screen.queryByText("Marked Excused")).toBeNull();
+    expect(screen.getByText("Loading attendance history…")).toBeTruthy();
+
+    await act(async () => {
+      historyResolvers[1]?.(
+        jsonResponse({
+          history: [
+            makeHistoryEntry(OCCURRENCE_ID),
+            makeHistoryEntry(OCCURRENCE_ID, {
+              previousStatus: "present",
+              newStatus: "absent",
+              changedAt: "2026-11-26T16:15:00.000Z",
+            }),
+          ],
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Changed Present to Absent")).toBeTruthy();
+    expect(screen.queryByText("Marked Excused")).toBeNull();
+  });
+
+  it("keeps cached history when a correction fails", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+      failUpdateAttendance: errorResponse(
+        "validation_failed",
+        "That correction was rejected.",
+        undefined,
+        422,
+      ),
+    });
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    await screen.findByText("Marked Present");
+
+    await saveStatusChange("absent");
+    expect(
+      await screen.findByText("That correction was rejected."),
+    ).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(disclosure);
+    fireEvent.click(disclosure);
+
+    expect(
+      await within(regionOf(disclosure)).findByText("Marked Present"),
+    ).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+  });
+
+  it("keeps each occurrence's timeline independent", async () => {
+    const secondOccurrenceId = "00000000-0000-4000-8000-000000000511";
+    const firstOccurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    const secondOccurrence = makeClassOccurrence({
+      date: OCCURRENCE_DATE,
+      id: secondOccurrenceId,
+      startTime: "11:00",
+      endTime: "12:00",
+    });
+    const api = installFakeApi({
+      semesters: [SEMESTER_ONE],
+      exceptions: [],
+      subjects: [PHYSICS],
+      occurrences: [firstOccurrence, secondOccurrence],
+      attendance: [
+        makeAttendanceRecord(firstOccurrence.id, { status: "present" }),
+        makeAttendanceRecord(secondOccurrence.id, {
+          id: "00000000-0000-4000-8000-000000000602",
+          status: "absent",
+        }),
+      ],
+      history: {
+        [firstOccurrence.id]: [
+          makeHistoryEntry(firstOccurrence.id, { newStatus: "present" }),
+        ],
+        [secondOccurrence.id]: [
+          makeHistoryEntry(secondOccurrence.id, { newStatus: "present" }),
+          makeHistoryEntry(secondOccurrence.id, {
+            previousStatus: "present",
+            newStatus: "absent",
+            changedAt: "2026-11-25T11:30:00.000Z",
+          }),
+        ],
+      },
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+
+    await screen.findByText("Calendar");
+    await showMonthOf(OCCURRENCE_DATE);
+    const badge = await screen.findByText("2 dated classes");
+    const cell = badge.closest("[role='gridcell']") as HTMLElement;
+    fireEvent.click(cell);
+    await waitFor(() => {
+      expect(screen.queryByText("Loading attendance…")).toBeNull();
+    });
+
+    const disclosures = screen.getAllByRole("button", {
+      name: /Attendance history/,
+    });
+    expect(disclosures).toHaveLength(2);
+    const first = disclosures[0]!;
+    const second = disclosures[1]!;
+
+    fireEvent.click(first);
+    expect(
+      await within(regionOf(first)).findByText("Marked Present"),
+    ).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+    expect(within(regionOf(second)).queryAllByRole("listitem")).toHaveLength(0);
+
+    fireEvent.click(second);
+    expect(
+      await within(regionOf(second)).findByText("Changed Present to Absent"),
+    ).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(2);
+    expect(first.getAttribute("aria-expanded")).toBe("true");
+    expect(second.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(second);
+    expect(second.getAttribute("aria-expanded")).toBe("false");
+    expect(within(regionOf(first)).getByText("Marked Present")).toBeTruthy();
+
+    fireEvent.click(first);
+    fireEvent.click(first);
+    expect(
+      await within(regionOf(first)).findByText("Marked Present"),
+    ).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(2);
+  });
+
+  it("keeps cached history when the day panel is closed and reopened", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+    });
+    await openDayPanel();
+    await openDisclosure();
+    await screen.findByText("Marked Present");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("Marked Present")).toBeNull();
+
+    const badge = await screen.findByText("1 dated class");
+    fireEvent.click(badge.closest("[role='gridcell']") as HTMLElement);
+
+    const reopened = await screen.findByRole("button", {
+      name: /Attendance history/,
+    });
+    expect(reopened.getAttribute("aria-expanded")).toBe("true");
+    expect(await screen.findByText("Marked Present")).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+  });
+
+  it("keeps cached history when another date is shown and the first returns", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+    });
+    await openDayPanel();
+    await openDisclosure();
+    await screen.findByText("Marked Present");
+
+    clickDay(16);
+    expect(
+      await screen.findByText("No dated classes on this day."),
+    ).toBeTruthy();
+
+    clickDay(15);
+    expect(await screen.findByText("Marked Present")).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+  });
+
+  it("keeps cached history after a no-op save", async () => {
+    const { api } = renderDay({
+      historyEntries: [makeHistoryEntry(OCCURRENCE_ID)],
+      note: "kept",
+    });
+    await openDayPanel();
+    await openDisclosure();
+    await screen.findByText("Marked Present");
+    expect(historyRequestCount(api)).toBe(1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = within(
+      (await screen.findByText("Mark attendance")).parentElement as HTMLElement,
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Mark attendance")).toBeNull(),
+    );
+    expect(historyRequestCount(api)).toBe(1);
+    expect(screen.getByText("Marked Present")).toBeTruthy();
+  });
+
+  it("ignores a stale response after collapsing and expanding again", async () => {
+    const historyResolvers: Array<(value: Response) => void> = [];
+    const signals: Array<AbortSignal | undefined> = [];
+    renderDay();
+    const baseFetch = globalThis.fetch as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (HISTORY_PATH.test(String(input))) {
+          signals.push(init?.signal ?? undefined);
+
+          return new Promise<Response>((resolve) => {
+            historyResolvers.push(resolve);
+          });
+        }
+
+        return baseFetch(input, init);
+      }),
+    );
+    await openDayPanel();
+    const disclosure = await openDisclosure();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(signals[0]?.aborted).toBe(true);
+
+    fireEvent.click(disclosure);
+    expect(signals).toHaveLength(2);
+
+    historyResolvers[1]?.(
+      jsonResponse({
+        history: [
+          makeHistoryEntry(OCCURRENCE_ID),
+          makeHistoryEntry(OCCURRENCE_ID, {
+            previousStatus: "present",
+            newStatus: "absent",
+            changedAt: "2026-11-26T16:15:00.000Z",
+          }),
+        ],
+      }),
+    );
+    expect(await screen.findByText("Changed Present to Absent")).toBeTruthy();
+
+    historyResolvers[0]?.(
+      jsonResponse({
+        history: [makeHistoryEntry(OCCURRENCE_ID, { newStatus: "excused" })],
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Changed Present to Absent")).toBeTruthy();
+      expect(screen.queryByText("Marked Excused")).toBeNull();
+    });
+  });
+
+  it("aborts an in-flight history request when the page unmounts", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const { rendered } = renderDay();
+    const baseFetch = globalThis.fetch as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (HISTORY_PATH.test(String(input))) {
+          signals.push(init?.signal ?? undefined);
+          return new Promise<Response>(() => {});
+        }
+
+        return baseFetch(input, init);
+      }),
+    );
+
+    await openDayPanel();
+    await openDisclosure();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    rendered.unmount();
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("does not reuse history across semesters", async () => {
+    const secondOccurrenceId = "00000000-0000-4000-8000-000000000521";
+    const physicsTwo = makeSubject(SEMESTER_TWO.id, "Physics II", {
+      id: "00000000-0000-4000-8000-000000000111",
+    });
+    const firstOccurrence = makeClassOccurrence({ date: OCCURRENCE_DATE });
+    const secondOccurrence = makeClassOccurrence({
+      date: OCCURRENCE_DATE,
+      id: secondOccurrenceId,
+      semesterId: SEMESTER_TWO.id,
+      subjectId: physicsTwo.id,
+    });
+    const api = installFakeApi({
+      semesters: [SEMESTER_ONE, SEMESTER_TWO],
+      exceptions: [],
+      subjects: [PHYSICS, physicsTwo],
+      occurrences: [firstOccurrence, secondOccurrence],
+      attendance: [
+        makeAttendanceRecord(firstOccurrence.id, { status: "present" }),
+        makeAttendanceRecord(secondOccurrence.id, {
+          id: "00000000-0000-4000-8000-000000000603",
+          semesterId: SEMESTER_TWO.id,
+          status: "absent",
+        }),
+      ],
+      history: {
+        [firstOccurrence.id]: [
+          makeHistoryEntry(firstOccurrence.id, { newStatus: "present" }),
+        ],
+        [secondOccurrence.id]: [
+          makeHistoryEntry(secondOccurrence.id, {
+            semesterId: SEMESTER_TWO.id,
+            newStatus: "excused",
+          }),
+        ],
+      },
+    });
+    renderCalendar(`/calendar?semester=${SEMESTER_ONE.id}`);
+
+    await openDayPanel();
+    await openDisclosure();
+    expect(await screen.findByText("Marked Present")).toBeTruthy();
+    expect(historyRequestCount(api)).toBe(1);
+
+    fireEvent.change(screen.getByLabelText("Semester"), {
+      target: { value: SEMESTER_TWO.id },
+    });
+
+    await waitFor(() => expect(screen.getByText("Physics II")).toBeTruthy());
+    const secondDisclosure = await screen.findByRole("button", {
+      name: /Attendance history/,
+    });
+    expect(secondDisclosure.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(secondDisclosure);
+
+    expect(await screen.findByText("Marked Excused")).toBeTruthy();
+    expect(screen.queryByText("Marked Present")).toBeNull();
+    expect(historyRequestCount(api)).toBe(2);
   });
 });
 
