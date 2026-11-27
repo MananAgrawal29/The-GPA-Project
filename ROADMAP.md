@@ -18,6 +18,10 @@ screens. Real Clerk sign-in and server migration verification remain
 environment limitations. Phase 3 design (P11) and recurring slot
 persistence (P12) are complete, and the timetable editor (P13) is
 complete with authenticated routes, a weekly editor screen, and tests.
+Phase 3 and Phase 4 are complete through P20: dated occurrences,
+calendar exceptions, attendance marking, summaries, history, and
+corrections are implemented and committed. Phase 5 begins at P21 (task
+domain model), which is not started.
 See `PROJECT_PROGRESS.md` for the verified detail.
 
 ## Phase 0 --- Understand the repository (P00--P02)
@@ -83,7 +87,7 @@ distinct from dated occurrences.
 -   P17 Attendance data model (complete)
 -   P18 Mark attendance (complete)
 -   P19 Attendance summaries (complete)
--   P20 Attendance history and corrections
+-   P20 Attendance history and corrections (complete)
 
 **Preserved requirements carried from the earlier roadmap draft:**
 explicit attendance states, per-subject as well as semester-level

@@ -894,3 +894,30 @@ new entries that reference the earlier one.
   API tests (38 domain, 8 repository, 16 route), 15 AttendanceSummaryPanel
   tests and 1 CalendarPage regression test; 449 API + 104 web tests.
   `pnpm check` exit 0; `git diff --check` clean.
+
+- **P20 --- Attendance history and corrections (2026-11-27):** Exposed the
+  append-only attendance audit trail and rendered it in the calendar. Added
+  `GET /semesters/:semesterId/attendance/:occurrenceId/history` behind the
+  existing guard, returning `{ history }` from
+  `listAttendanceHistoryForOccurrence`, which resolves the occurrence for
+  ownership first (a missing or foreign occurrence is a 404, never an empty
+  list) and returns `[]` for an owned occurrence that has never been marked.
+  Ordering is inherited from `listAttendanceHistory` (`changed_at`, then
+  `id`) and uses the existing composite index; no write path and no new
+  status code were introduced. Added `attendanceHistoryResponseSchema` and
+  its export to `packages/shared`, and a typed `getAttendanceHistory` client.
+  Added the presentational `AttendanceHistory` disclosure (`aria-expanded` /
+  `aria-controls`, a single status region for loading, `role="alert"` with
+  Retry, an explicit empty state, note add/clear/change wording, and "You"
+  shown only when the entry actor is the record owner). `CalendarPage` owns
+  a per-occurrence cache keyed by semester and occurrence: history loads
+  lazily on expansion, a collapsed timeline refetches on its next expansion,
+  a stale response is ignored, cached history survives closing the day panel
+  or switching dates, is never reused across semesters, is invalidated after
+  a successful correction, and is kept when a correction fails. No schema
+  change, no migration, no snapshot; `0000`--`0005` are untouched.
+  Verification at `47b6334` (2026-11-27): `format:check`, `lint`,
+  `typecheck`, and `test` exit 0 with 468 API tests across 21 files and 141
+  web tests across 9 files; `drizzle-kit check` reports "Everything's
+  fine". `pnpm build` was not run in the reconciliation pass because it
+  writes `dist/`.

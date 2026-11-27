@@ -1,19 +1,16 @@
 # Project Progress --- The GPA Project
 
-**Last updated:** 2026-11-26\
-**Current milestone:** P19 --- Attendance summaries and percentages (implemented; uncommitted)\
+**Last updated:** 2026-11-27\
+**Current milestone:** P21 --- Task domain model (planning; not started)\
 
 **Overall status:** Runnable foundation with a responsive shell, an
-owner-scoped semester and subject model, authenticated subject,
-timetable slot, and day-exception CRUD API endpoints, forward
-migrations, database-backed tests, a semester-scoped subject management
-screen, a semester-scoped weekly timetable editor with persistent
-recurring slots, and a calendar screen for holidays and special
-schedules. Real Clerk/database verification remains outstanding. P14 is complete
-and audited: D033's kind invariant returns 409, D034's weekday is
-derived from date components, request bodies use the shared Zod
-contracts, and migration 0003 is reconciled with the schema with a
-regenerated snapshot, so the next migration can be generated.
+owner-scoped semester and subject model, authenticated semester,
+subject, timetable slot, day-exception, class-occurrence, and
+attendance API endpoints, forward migrations, database-backed tests, a
+semester-scoped subject management screen, a weekly timetable editor, a
+calendar with date exceptions and dated occurrences, and attendance
+marking, summaries, and history. P17--P20 are implemented, verified,
+and committed. Real Clerk/database verification remains outstanding.
 
 ## Completed
 
@@ -104,6 +101,19 @@ regenerated snapshot, so the next migration can be generated.
     as D038; 62 new API tests (38 domain, 8 repository, 16 route), 15
     AttendanceSummaryPanel tests and 1 CalendarPage regression test; 449 API
     + 104 web tests.
+
+-   [x] P20: Attendance history and corrections — an authenticated
+    `GET /semesters/:semesterId/attendance/:occurrenceId/history` route
+    over the append-only `attendance_record_history` table, a
+    `listAttendanceHistoryForOccurrence` repository read (404 for a
+    missing or foreign occurrence, an empty list for an owned but
+    unmarked one), the `attendanceHistoryResponseSchema` contract, a
+    typed `getAttendanceHistory` client, a presentational
+    `AttendanceHistory` disclosure, and a per-occurrence history cache in
+    `CalendarPage` that refetches on re-expansion and refreshes after a
+    successful correction. Committed as `2a44d1b` (API) and `47b6334`
+    (calendar timeline). No schema change, no migration. 19 API and 37
+    web tests added; 468 API across 21 files + 141 web across 9 files.
 
 ## Foundation as built
 
@@ -553,9 +563,10 @@ passing.
 
 ## Next action
 
-P19 is implemented and verified but uncommitted. Review it, then commit
-it and P18 with explicit paths; do not begin P20 in the same change.
-P20 (attendance history and corrections) follows. The remaining
+P17--P20 are implemented, verified, and committed (`5fbc5f1`,
+`6c2de2e`, `5adef8a`, `2a44d1b`, `47b6334`). The next milestone is P21
+--- Task domain model; it is planned and not started. The P20
+documentation debt is reconciled in this change. The remaining
 follow-ups are non-blocking: the cancelled-occurrence `PATCH` guard
 (rejected from P19 deliberately, since it would change P18 behavior),
 a `markedUpcomingCount` diagnostic for records on future occurrences, an
@@ -676,5 +687,28 @@ sign-in and server migrations can be verified.
                                       trigger, and 372
                                       API tests; pnpm
                                       check exit 0; D037
+
+  2026-11-22        P18               Attendance        P19 attendance
+                                      marking routes,   summaries
+                                      web client, day
+                                      panel + correct
+                                      modal; 15 route
+                                      tests; 387 API /
+                                      74 web
+
+  2026-11-26        P19               Attendance        P20 attendance
+                                      summaries: D038,  history
+                                      target projection,
+                                      summary panel; 62
+                                      API tests; 449
+                                      API / 104 web
+
+  2026-11-27        P20               Attendance        P21 task domain
+                                      history: API,
+                                      lazy timeline,
+                                      cache refresh
+                                      after corrections;
+                                      19 API + 37 web
+                                      tests
   -----------------------------------------------------------------------
   -----------------------------------------------------------------------
