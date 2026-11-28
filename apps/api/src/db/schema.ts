@@ -4,6 +4,7 @@ import {
   date,
   foreignKey,
   index,
+  integer,
   pgEnum,
   pgTable,
   smallint,
@@ -19,6 +20,8 @@ import type {
   ClassOccurrenceStatus,
   ClassType,
   SemesterStatus,
+  TaskPriority,
+  TaskStatus,
 } from "@gpa/shared";
 
 /**
@@ -792,6 +795,160 @@ export const attendanceRecordHistory = pgTable(
 
 export type AttendanceRecordHistoryRow =
   typeof attendanceRecordHistory.$inferSelect;
+
+/**
+ * P21 --- Tasks
+ *
+ * A personal task is owned directly by its user, because it has no
+ * semester from which ownership could be derived: a task is valid with
+ * only a title. The academic links are optional refinements, and the
+ * composite foreign keys below prove that a linked semester, and a linked
+ * subject within it, belong to the same owner (D028, D035, D039).
+ *
+ * Archiving is `archived_at`, not a status, so a hidden task keeps its
+ * workflow position and restore is a single column clear (D035, D039).
+ */
+export const taskStatusEnum = pgEnum("task_status", [
+  "inbox",
+  "todo",
+  "in_progress",
+  "done",
+]);
+
+type SchemaTaskStatus = (typeof taskStatusEnum.enumValues)[number];
+
+// Repeated from `@gpa/shared` for the same drizzle-kit resolver reason as
+// the other enums above.
+export const taskStatusParity: Equal<TaskStatus, SchemaTaskStatus> = true;
+
+export const taskPriorityEnum = pgEnum("task_priority", [
+  "low",
+  "normal",
+  "high",
+  "urgent",
+]);
+
+type SchemaTaskPriority = (typeof taskPriorityEnum.enumValues)[number];
+
+export const taskPriorityParity: Equal<TaskPriority, SchemaTaskPriority> = true;
+
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+
+    // Restrict, not cascade: deleting an owner must not silently delete
+    // their tasks.
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+
+    title: text("title").notNull(),
+    notes: text("notes"),
+
+    status: taskStatusEnum("status").notNull().default("inbox"),
+    priority: taskPriorityEnum("priority").notNull().default("normal"),
+
+    // Calendar dates with no time component (D024): the day the user
+    // named, never an instant the server derived.
+    dueDate: date("due_date"),
+    scheduledDate: date("scheduled_date"),
+
+    // Wall-clock time with no date and no time zone (D034). The shared
+    // contract always sends `HH:MM`.
+    scheduledTime: time("scheduled_time"),
+
+    estimatedMinutes: integer("estimated_minutes"),
+
+    // Optional academic context. Nullable separately from `subject_id`
+    // because a task may be filed under a term without a subject.
+    semesterId: uuid("semester_id"),
+    subjectId: uuid("subject_id"),
+
+    // Server-derived, never client-set: set the first moment the task
+    // becomes `done`, cleared when it leaves `done` (D039).
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+
+    // Archiving is orthogonal to status (D039).
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    index("tasks_user_id_created_at_idx").on(table.userId, table.createdAt),
+    index("tasks_user_id_status_idx").on(table.userId, table.status),
+    index("tasks_user_id_due_date_idx").on(table.userId, table.dueDate),
+    index("tasks_semester_id_idx").on(table.semesterId),
+    index("tasks_subject_id_idx").on(table.subjectId),
+
+    // Ownership is structural: the linked term, and the linked subject
+    // within that term, must belong to the task's owner.
+    foreignKey({
+      columns: [table.semesterId, table.userId],
+      foreignColumns: [semesters.id, semesters.userId],
+      name: "tasks_semester_owner_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.subjectId, table.semesterId, table.userId],
+      foreignColumns: [subjects.id, subjects.semesterId, subjects.userId],
+      name: "tasks_subject_owner_fk",
+    }).onDelete("restrict"),
+
+    // Repeats the shared contract so a task cannot reach an invalid state
+    // through SQL, a script, or a future endpoint that skips zod. The
+    // `[[:space:]]` class covers ordinary spaces, tabs, and newlines, so a
+    // title or note of only whitespace is rejected here too, not just in
+    // the zod layer.
+    check("tasks_title_not_blank", sql`${table.title} ~ '[^[:space:]]'`),
+    check(
+      "tasks_title_length",
+      sql`char_length(${table.title}) between 1 and 200`,
+    ),
+    check(
+      "tasks_notes_not_blank",
+      sql`${table.notes} is null or ${table.notes} ~ '[^[:space:]]'`,
+    ),
+    check(
+      "tasks_notes_length",
+      sql`${table.notes} is null or char_length(${table.notes}) between 1 and 2000`,
+    ),
+    check(
+      "tasks_estimated_minutes_range",
+      sql`${table.estimatedMinutes} is null or ${table.estimatedMinutes} between 1 and 1440`,
+    ),
+    check(
+      "tasks_scheduled_time_requires_date",
+      sql`${table.scheduledTime} is null or ${table.scheduledDate} is not null`,
+    ),
+    check(
+      "tasks_subject_requires_semester",
+      sql`${table.subjectId} is null or ${table.semesterId} is not null`,
+    ),
+
+    // Completion coherence (D039): done means timestamped, and a
+    // timestamp means done. Neither half is enforceable in application
+    // code alone.
+    check(
+      "tasks_done_has_completed_at",
+      sql`${table.status} <> 'done' or ${table.completedAt} is not null`,
+    ),
+    check(
+      "tasks_completed_at_only_when_done",
+      sql`${table.completedAt} is null or ${table.status} = 'done'`,
+    ),
+
+    // No unique constraint: two identical errands are legitimate. A
+    // task's identity is its id.
+  ],
+);
+
+export type TaskRow = typeof tasks.$inferSelect;
 
 // Type exports
 export type DayExceptionKind = SchemaDayExceptionKind;

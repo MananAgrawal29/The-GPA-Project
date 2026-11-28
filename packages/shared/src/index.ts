@@ -129,6 +129,33 @@ export {
   type AttendanceSummaryFilter,
 } from "./attendance-summary.js";
 
+export {
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  createTaskInputSchema,
+  mergeTaskFields,
+  normalizeScheduledTime,
+  resolveCompletedAt,
+  scheduledTimeSchema,
+  taskFieldsSchema,
+  taskIdSchema,
+  taskInvariantIssues,
+  taskPatchSchema,
+  taskPrioritySchema,
+  taskSchema,
+  taskStatusSchema,
+} from "./task.js";
+
+export type {
+  CreateTaskInput,
+  Task,
+  TaskFields,
+  TaskInvariantIssue,
+  TaskPatch,
+  TaskPriority,
+  TaskStatus,
+} from "./task.js";
+
 /** Product identity shared by every workspace package. */
 export const APP_NAME = "The GPA Project";
 

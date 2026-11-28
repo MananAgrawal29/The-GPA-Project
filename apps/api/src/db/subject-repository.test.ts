@@ -82,6 +82,7 @@ describe("subject migration", () => {
       "day_exceptions",
       "semesters",
       "subjects",
+      "tasks",
       "timetable_slots",
       "users",
     ]);
