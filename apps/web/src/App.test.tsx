@@ -1,6 +1,12 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { navigationGroups, plannedModules } from "./navigation";
 
@@ -12,7 +18,10 @@ function renderApp(path = "/") {
   );
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("app shell", () => {
   it("puts the product identity in the shell and one level-one heading in the page", () => {
@@ -52,6 +61,9 @@ describe("app shell", () => {
   });
 
   it("marks the current route without marking the others", () => {
+    // /tasks is a real screen now, so its list request is held open: this
+    // test is about the navigation marker, not about the inbox.
+    vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
     renderApp("/tasks");
 
     const nav = screen.getByRole("navigation");
@@ -60,6 +72,29 @@ describe("app shell", () => {
 
     expect(tasks.getAttribute("aria-current")).toBe("page");
     expect(timetable.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("renders the tasks inbox in place of its old placeholder", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({ tasks: [] }),
+        }) as unknown as Response,
+    );
+
+    renderApp("/tasks");
+
+    const heading = screen.getAllByRole("heading", { level: 1 });
+
+    expect(heading).toHaveLength(1);
+    expect(heading[0]?.textContent).toBe("Tasks");
+    expect(screen.queryByText(/Not built yet/i)).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByText(/Nothing captured yet/i)).toBeTruthy(),
+    );
   });
 
   it("describes every planned route as unbuilt rather than empty data", () => {

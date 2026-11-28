@@ -6,6 +6,7 @@ import CalendarPage from "./pages/CalendarPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import PlannedModulePage from "./pages/PlannedModulePage";
 import SubjectsPage from "./pages/SubjectsPage";
+import TasksPage from "./pages/TasksPage";
 import TimetablePage from "./pages/TimetablePage";
 import TodayPage from "./pages/TodayPage";
 
@@ -27,6 +28,7 @@ export default function App() {
         <Route path="/academics/subjects" element={<SubjectsPage />} />
         <Route path="/timetable" element={<TimetablePage />} />
         <Route path="/calendar" element={<CalendarPage />} />
+        <Route path="/tasks" element={<TasksPage />} />
         <Route
           path="/academics/subjects/:subjectId"
           element={<SubjectsPage />}

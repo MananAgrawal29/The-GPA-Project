@@ -42,21 +42,6 @@ export interface NavigationGroup {
 
 export const plannedModules: readonly PlannedModule[] = [
   {
-    path: "/tasks",
-    label: "Tasks",
-    group: "workspace",
-    status: "planned",
-    milestone: "P21–P26",
-    summary:
-      "Capture work the moment it appears, and see only what is actually due.",
-    planned: [
-      "Quick add that needs nothing but a title",
-      "Inbox, today, upcoming, overdue, and completed views",
-      "Priorities, due dates, and estimated time",
-      "Optional links to a subject or semester, never required",
-    ],
-  },
-  {
     path: "/attendance",
     label: "Attendance",
     group: "workspace",
@@ -125,6 +110,7 @@ export const builtModules: readonly NavigationItem[] = [
   { path: "/academics", label: "Academics" },
   { path: "/timetable", label: "Timetable" },
   { path: "/calendar", label: "Calendar" },
+  { path: "/tasks", label: "Tasks" },
 ];
 
 export const navigationGroups: readonly NavigationGroup[] = [

@@ -39,11 +39,11 @@ export default function TodayPage() {
 
         <PlaceholderPanel
           title="Tasks due and overdue"
-          message="No tasks have been captured, because task capture does not exist yet."
-          milestone="P21–P26"
+          message="Task capture now lives in Tasks. This panel will summarise what is due or overdue once the Today dashboard is built."
+          milestone="P27"
           action={
             <Link to="/tasks" className={actionClassName}>
-              See what tasks will hold
+              Open your task inbox
             </Link>
           }
         />

@@ -12,6 +12,7 @@ export default defineConfig({
     // bundle. Production serves both from one host.
     proxy: {
       "/semesters": "http://localhost:3001",
+      "/tasks": "http://localhost:3001",
       "/health": "http://localhost:3001",
     },
   },
