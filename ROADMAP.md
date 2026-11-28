@@ -20,8 +20,8 @@ persistence (P12) are complete, and the timetable editor (P13) is
 complete with authenticated routes, a weekly editor screen, and tests.
 Phase 3 and Phase 4 are complete through P20: dated occurrences,
 calendar exceptions, attendance marking, summaries, history, and
-corrections are implemented and committed. Phase 5 begins at P21 (task
-domain model), which is not started.
+corrections are implemented and committed. Phase 5 has begun: P21 (task
+domain model) is complete, and P22 is next.
 See `PROJECT_PROGRESS.md` for the verified detail.
 
 ## Phase 0 --- Understand the repository (P00--P02)
@@ -100,7 +100,7 @@ edits.
 
 ## Phase 5 --- Tasks (P21--P26)
 
--   P21 Task domain model
+-   P21 Task domain model (complete)
 -   P22 Quick add and inbox
 -   P23 Task list and detail
 -   P24 Task planning fields

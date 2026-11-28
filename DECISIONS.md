@@ -1044,3 +1044,89 @@ superseded and explain why.
     occurrence is left in place deliberately and handled here by
     exclusion plus `markedCancelledCount`; a guard is a separate change.
 -   **Migration:** None. P19 adds no table, column, or index.
+
+## D039 --- Tasks are owner-scoped, archivable, and academically optional
+
+-   **Date:** 2026-11-28
+-   **Decision:** P21 stores tasks in one `tasks` table owned directly by
+    `user_id` (text, foreign key to `users.id`, `ON DELETE RESTRICT`),
+    because a personal task has no semester from which ownership could be
+    derived: a task is valid with only a title. `semester_id` is optional
+    and `subject_id` is optional but requires `semester_id`. Both use the
+    D028/D035 composite pattern --- `(semester_id, user_id)` to
+    `semesters(id, user_id)` and `(subject_id, semester_id, user_id)` to
+    `subjects(id, semester_id, user_id)`, both `ON DELETE RESTRICT` ---
+    plus `CHECK (subject_id is null or semester_id is not null)`. Deleting
+    an owner, semester, or subject that a task references is refused by
+    the database; nothing cascades, and a task is never deleted as a side
+    effect of an academic record changing.
+-   **Status:** Four values --- `inbox`, `todo`, `in_progress`, `done` ---
+    defaulting to `inbox`. This adapts `MAIN_PLAN.md`'s five-value list,
+    which permits a simpler coherent model: archiving is `archived_at`,
+    orthogonal to status, so an archived task keeps the status it had
+    (D035's archive-not-delete convention applied to a record with no
+    dated history). Transitions are unrestricted; ordering rules are
+    P23's.
+-   **Completion timestamp:** `completed_at` is `timestamptz`,
+    server-derived, never client-settable, and follows exactly one rule:
+    it is `null` whenever the task is not `done`, and it is set the first
+    moment the task becomes `done`. Therefore creating a task directly as
+    `done` sets it; a transition from any non-done status to `done` sets
+    it; a write that leaves an already-done task `done` preserves the
+    existing value and never refreshes it; a transition from `done` to
+    any non-done status clears it; and archiving or restoring never
+    changes it, because neither touches `status`. Two `CHECK` constraints
+    require exactly that coherence: `status <> 'done' or completed_at is
+    not null` and `completed_at is null or status = 'done'`. There is no
+    immutability trigger equivalent to `marked_at`, because reopening
+    must clear it.
+-   **Dates and times:** `due_date` and `scheduled_date` are `date`
+    columns holding calendar dates, validated as `YYYY-MM-DD` and
+    transported as the same string (D024); they are never converted to an
+    instant. `scheduled_time` is a `time` without zone with no date of its
+    own (D034), validated against exactly
+    `^(?:[01]\d|2[0-3]):[0-5]\d$`, and requires a `scheduled_date` ---
+    `CHECK (scheduled_time is null or scheduled_date is not null)`. The
+    server never joins the two into an instant and never infers the user's
+    current calendar date. PostgreSQL returns a `time` as `HH:MM:SS`, so
+    the repository normalizes it to `HH:MM` before returning a task; the
+    stored seconds are an engine detail, not part of the contract.
+    `estimated_minutes` is a nullable integer from 1 to 1,440. Priority is
+    `low`/`normal`/`high`/`urgent`, defaulting to `normal`. `completed_at`,
+    `archived_at`, `created_at`, and `updated_at` are instants
+    (`timestamptz`) and cross the API as ISO strings.
+-   **Whitespace:** A title or note made only of whitespace --- ordinary
+    spaces, tabs, or newlines --- is rejected by the shared contract
+    (`.trim().min(1)`) and by the database, which requires at least one
+    non-whitespace character (`~ '[^[:space:]]'`) and bounds the length at
+    200 and 2,000 characters. The two layers therefore agree rather than
+    one silently accepting what the other refuses; notes mixing
+    whitespace with text are accepted, and blank notes are an error rather
+    than a silent `null`.
+-   **Writes:** `updateTask` reads, merges, validates, and writes inside
+    one transaction that locks the caller's task row with `SELECT ... FOR
+    UPDATE`, so a concurrent partial patch cannot merge against stale
+    state and silently drop another patch's field. No write is issued for
+    an empty patch or for an archive/restore that would change nothing,
+    matching D037's no-op rule. PGlite is single-connection, so real
+    contention remains unverified.
+-   **Deletion:** P21 exposes archive and restore only. There is no
+    `deleteTask`; P23 owns delete/archive UX, and any future hard delete
+    stays bounded by these foreign keys.
+-   **Deviation:** canonical P21 lists an optional `topic_id`. Topics do
+    not exist until P30, so the column is deferred; P25 adds the link
+    together with the topic relationship policy. `MAIN_PLAN.md`'s `dueAt`
+    is realised as `due_date`, per D024 and this decision.
+-   **Scope:** shared contract, schema, generated migration, domain
+    validation, repository, and tests. No routes, no UI, no Today-page
+    integration, no filters beyond archived inclusion, and no change to
+    attendance or timetable code. The subject-delete `ON DELETE RESTRICT`
+    -> 409 mapping stays deferred to P25; the added task restriction makes
+    that gap wider, not different.
+-   **Migration:** `0006_confused_nebula.sql`, generated by `drizzle-kit
+    generate`; additive (two enums and one table with its constraints and
+    indexes). `0000`--`0005` are untouched. Its journal `when` was raised
+    above `0005`'s because that earlier entry carries a future-dated
+    timestamp and the migrator skips an entry whose `when` is not greater
+    than the last applied migration, which would have silently skipped
+    `0006` on an existing database.

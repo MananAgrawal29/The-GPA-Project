@@ -921,3 +921,52 @@ new entries that reference the earlier one.
   web tests across 9 files; `drizzle-kit check` reports "Everything's
   fine". `pnpm build` was not run in the reconciliation pass because it
   writes `dist/`.
+
+- **P21 --- Task domain model (2026-11-28):** Added a persistent task
+  model, with no route or screen, as P21 defines. `tasks` is owned directly
+  by `user_id` because a personal task has no semester to derive ownership
+  from; a title alone is valid. `semester_id` is optional and `subject_id`
+  is optional but requires it, using the D028/D035 composite keys to
+  `semesters(id, user_id)` and `subjects(id, semester_id, user_id)` on
+  `ON DELETE RESTRICT`, so a foreign or cross-semester reference is
+  refused by the database and reported as `TaskOwnershipError`. Statuses
+  are `inbox` (default), `todo`, `in_progress`, `done`; priorities are
+  `low`, `normal`, `high`, `urgent` (default `normal`); archiving is
+  `archived_at`, orthogonal to status, with idempotent archive/restore and
+  no `deleteTask`. `completed_at` is server-derived under one rule --- set
+  on create-as-`done` or a transition into `done`, preserved when an
+  already-done task is saved, cleared on leaving `done`, untouched by
+  archiving --- and two `CHECK`s require `status = 'done'` exactly when it
+  is set. `due_date` and `scheduled_date` are `date` columns carried as
+  `YYYY-MM-DD`; `scheduled_time` is a zone-less `time` validated against
+  `^(?:[01]\d|2[0-3]):[0-5]\d$` and requires a date, and PostgreSQL's
+  `HH:MM:SS` result is normalized to `HH:MM` in the returned contract.
+  Whitespace-only titles and notes are rejected by both layers: zod trims,
+  and the database requires at least one non-whitespace character
+  (`~ '[^[:space:]]'`) with 200/2,000 character bounds. `updateTask` reads,
+  merges, validates, and writes under `SELECT ... FOR UPDATE` so a
+  concurrent partial patch cannot merge against a stale row; an empty
+  patch and a repeated archive/restore write nothing. Added
+  `packages/shared/src/task.ts` and its exports,
+  `apps/api/src/domain/task.ts`, `apps/api/src/db/task-repository.ts`, and
+  generated migration `0006_confused_nebula.sql` with its snapshot. The
+  generated journal `when` fell below `0005`'s future-dated timestamp, so
+  it was raised to keep entry order strictly increasing; the migrator
+  otherwise skips an entry that is not newer than the last applied one,
+  which would have silently skipped `0006` on an existing database. The
+  three exact table-list assertions in the existing suites now include
+  `tasks`. 93 new API tests (46 contract/domain, 47 PGlite
+  repository/migration, including direct-SQL constraint refusals,
+  `RESTRICT` deletes, and a journal timestamp-order guard). At the P21
+  gate: `format:check`, `lint`, `typecheck`, `test`, and `build` all exit 0
+  with 561 API tests across 23 files and 141 web tests across 9 files; `drizzle-kit check` reports
+  "Everything's fine" with no journal warning. One earlier full run hit
+  PGlite `beforeAll` hook timeouts under parallel startup and the same tree
+  passed on re-run, so that timeout is a reported environment limitation,
+  not a green claim. **Limitations:** no PostgreSQL server exists here, so
+  a real `pg` migration is unverified; PGlite is single-connection, so the
+  `FOR UPDATE` guarantee is implemented and reviewed but not exercised
+  under contention; the subject-delete `RESTRICT` -> 409 mapping remains
+  deferred to P25; `topic_id` is deferred to P25/P30. **Follow-up:** P22
+  quick add and inbox, which adds the first task routes and UI on top of
+  this repository.
