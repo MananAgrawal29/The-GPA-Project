@@ -1,7 +1,7 @@
 # Project Progress --- The GPA Project
 
 **Last updated:** 2026-11-28\
-**Current milestone:** P22 --- Quick add and inbox (planning; not started)\
+**Current milestone:** P23 --- Task list and detail (planning; not started)\
 
 **Overall status:** Runnable foundation with a responsive shell, an
 owner-scoped semester and subject model, authenticated semester,
@@ -10,10 +10,11 @@ attendance API endpoints, forward migrations, database-backed tests, a
 semester-scoped subject management screen, a weekly timetable editor, a
 calendar with date exceptions and dated occurrences, and attendance
 marking, summaries, and history, plus a persistent task model with
-optional academic links and archive/restore. P17--P20 are implemented,
-verified, and committed. P21 is implemented and verified but remains
-uncommitted, pending final review and commit authorization. Real
-Clerk/database verification remains outstanding.
+optional academic links and archive/restore, and an authenticated task
+capture flow with an inbox screen. P17--P21 are implemented, verified,
+and committed. P22 is implemented and verified but remains uncommitted,
+pending final review and commit authorization. Real Clerk/database
+verification remains outstanding.
 
 ## Completed
 
@@ -135,14 +136,38 @@ Clerk/database verification remains outstanding.
     timestamp order). No routes, no UI, no Today-page integration.
     Recorded as D039; 561 API across 23 files + 141 web across 9 files.
 
+-   [x] P22: Quick add and inbox --- the first task HTTP surface:
+    authenticated `GET /tasks` (every non-archived task owned by the
+    session user, newest first, with no status, date, priority, or
+    academic filter) and `POST /tasks` behind a strict route-level
+    title-only contract that refuses every unexpected field --- including
+    `userId` and the P24/P25 planning and academic fields --- without
+    changing P21's shared schema, domain, repository, or table. Adds
+    `apps/api/src/task-routes.ts`, a typed web client, a one-field
+    `QuickAddForm` (autofocus, Enter or button, shared-schema validation,
+    server 422 issues rendered in place, the title kept on failure and
+    cleared only on success, and a title the page owns so a draft survives
+    the form being unmounted), and a `TasksPage` inbox with explicit
+    loading, empty, unavailable, sign-in-required, error, and retry states
+    that reloads from the server after every capture instead of inserting
+    optimistically. A capture that fails with 401 or 503 moves the page
+    into those same sign-in-required and unavailable states rather than
+    reporting a form error, and the draft is still there once retry or a
+    renewed session brings the form back; editing the title clears the
+    server issue and form error that described the refused one. `/tasks`
+    moves from planned to built, the Vite dev proxy gains `/tasks`, and
+    the Today page's task-capture copy is corrected without wiring tasks
+    into Today. Recorded as D040; 23 new route tests and 19 new web tests;
+    584 API across 24 files + 160 web across 10 files.
+
 ## Foundation as built
 
 **Packages**
 
 -   `apps/web` --- React 19 + Vite 8 + Tailwind 4 + react-router 8.
     Twelve routes: Today, Academics, the subject list and detail screens,
-    the weekly timetable editor, the calendar, five planned-module
-    placeholders, and a not-found page; 104 tests. Clerk renders only when
+    the weekly timetable editor, the calendar, the task inbox, four
+    planned-module placeholders, and a not-found page; 160 tests. Clerk renders only when
     `VITE_CLERK_PUBLISHABLE_KEY` is set, so a keyless build ships no auth
     code (D026).
 -   `apps/web/src/navigation.ts` --- single source of truth for the
@@ -530,6 +555,7 @@ TypeScript 7 through `@typescript/native`.
 | `drizzle-kit check` (P14) | **"Everything's fine"** --- the regenerated `0003_snapshot.json` is a valid cumulative snapshot with an `id`/`prevId` chain into `0002`. The fabricated first draft (no `id`/`prevId`, two tables only, a 2--80 room check, array-style enums) was replaced, not patched. |
 | `drizzle-kit generate` (P14) | **"No schema changes, nothing to migrate"** --- a throwaway generation against a copy of the real migration history proves the snapshot matches `schema.ts`. |
 | `pnpm check` (P21) | **Exit 0** --- format, lint, typecheck, **702 tests (561 API across 23 files, 141 web across 9 files)**, build. The 93 new API tests are 46 contract/domain and 47 PGlite repository/migration tests, including direct-SQL rows that must be refused and `ON DELETE RESTRICT` deletes that must fail. The first full run timed out PGlite hooks under parallel startup and passed unchanged on re-run. |
+| `pnpm check` (P22) | **Exit 0** --- format, lint, typecheck, **744 tests (584 API across 24 files, 160 web across 10 files)**, build. The 23 new API tests are the task route suite: configuration boundaries, 401s, title-only defaults, trimming and the 200-character boundary, missing/blank/whitespace-only/oversized titles, non-object bodies, eleven rejected unexpected fields that write nothing, session ownership, archived exclusion, newest-first ordering, duplicate titles, and the response envelopes. The 19 new web tests are the tasks page (18: states, capture by Enter and button, server reload, pending, local and server validation, retained title, stale server issue cleared on edit, capture 401 and 503 entering the page's own states with the draft kept, retry) plus one `/tasks` route assertion in `App.test.tsx`. `pnpm --filter @gpa/api db:generate` reports "No schema changes, nothing to migrate" and created no migration. |
 | Migration 0006 (P21) | Generated by `drizzle-kit generate`, then formatted by Prettier like the earlier snapshots. Both enums precede the table and no statement alters `0000`--`0005`; `prevId` chains to `0005`'s `id`. The generated journal `when` was below `0005`'s future-dated timestamp, so it was raised to keep entry order strictly increasing --- otherwise a database already at `0005` would have skipped `0006`. `drizzle-kit check` reports "Everything's fine" with no warning. |
 
 **Could not run:** a real GitHub Actions run (workflow validated locally
@@ -552,7 +578,8 @@ passing.
 -   Navigation is client-side, so the eventual host must rewrite
     unknown paths to `index.html`; nothing is deployed yet.
 -   The web app calls same-origin paths (the Vite dev server proxies
-    `/semesters` and `/health` to port 3001), so `VITE_API_BASE_URL`
+    `/semesters`, `/tasks`, and `/health` to port 3001), so
+    `VITE_API_BASE_URL`
     stays empty by default (D026); production must serve API and app
     from one host.
 -   `Settings` is intentionally absent from navigation until a real
@@ -589,10 +616,12 @@ passing.
 
 ## Next action
 
-P17--P21 are implemented and verified; P21 is uncommitted pending
-review. The next milestone is P22 --- Quick add and inbox, which needs
-the P21 repository and adds the first task routes and UI; P21 itself
-adds no route, so nothing in the running API exposes tasks yet. The
+P22 is implemented and verified and stays uncommitted pending review;
+P17--P21 are committed. The next milestone is P23 --- Task list and
+detail, which owns the inbox/today/upcoming/overdue/completed views,
+filtering, edit, complete/reopen, and archive/delete; P22 deliberately
+exposes only `GET /tasks` and a strict title-only `POST /tasks`, so
+nothing can yet change a captured task's status or archive it. The
 remaining follow-ups are non-blocking: the cancelled-occurrence `PATCH`
 guard (rejected from P19 deliberately, since it would change P18
 behavior), a `markedUpcomingCount` diagnostic for records on future
@@ -750,5 +779,14 @@ contention.
                                       API tests;
                                       561 API / 141
                                       web; D039
+
+  2026-11-28        P22               Quick add and     P23 task list
+                                      inbox: strict     and detail
+                                      title-only API,
+                                      tasks page, nav
+                                      promotion; 23
+                                      API + 19 web
+                                      tests; 584 API /
+                                      160 web; D040
   -----------------------------------------------------------------------
   -----------------------------------------------------------------------

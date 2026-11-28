@@ -970,3 +970,46 @@ new entries that reference the earlier one.
   deferred to P25; `topic_id` is deferred to P25/P30. **Follow-up:** P22
   quick add and inbox, which adds the first task routes and UI on top of
   this repository.
+
+- **P22 --- Quick add and inbox (2026-11-28):** Added the first task HTTP
+  surface and screen, on the P21 repository and contracts unchanged.
+  `GET /tasks` returns every non-archived task owned by the session user,
+  newest first, with no status, date, priority, or academic filter, so the
+  inbox is exactly `listTasks(db, userId)`'s default behavior. `POST
+  /tasks` accepts a strict route-level body with one field --- a trimmed
+  title of 1--200 characters --- and refuses every other field, including
+  `userId` and the P24/P25 planning and academic fields, rather than
+  silently dropping them; the P21 shared schema is untouched, and the
+  repository applies its own defaults, so a captured task is `inbox`,
+  `normal`, with every optional field, `completed_at`, and `archived_at`
+  null. Validation failures are `422 validation_failed` with field issues;
+  the guard keeps 503 for unconfigured sign-in or database and 401 for no
+  session, and the owner always comes from the session. No detail, edit,
+  complete, archive, restore, or delete route was added: those are P23's.
+  The browser gained `apps/web/src/api/tasks.ts` (typed list/create, no
+  owner id, responses parsed with the shared contracts),
+  `QuickAddForm` (one autofocused field, Enter or button, shared-schema
+  validation before submitting, server 422 issues rendered in place, the
+  typed title kept on failure and cleared only on success), and
+  `TasksPage` (quick add above a semantic inbox list, explicit loading,
+  empty, unavailable, sign-in-required, error, and retry states, a
+  success notice, and a server reload after each capture instead of
+  optimistic insertion). The title is owned by the page rather than the
+  form, so a draft survives the form being unmounted: a capture refused
+  with 401 or 503 moves the page into the same sign-in-required or
+  unavailable state a read would, the draft is still there when retry or
+  a renewed session brings the form back, and editing the title clears
+  the server issue and form error that described the refused one. `/tasks` moved from planned to built in
+  `App.tsx` and `navigation.ts`, the Vite dev proxy gained `/tasks`, and
+  the Today page's now-false "task capture does not exist yet" copy was
+  corrected without wiring tasks into Today. Recorded as D040. At the P22
+  gate: `format:check`, `lint`, `typecheck`, `test`, and `build` all exit 0
+  with 584 API tests across 24 files and 160 web tests across 10 files;
+  `pnpm --filter @gpa/api db:generate` reports "No schema changes, nothing
+  to migrate" and created no migration, so `0000`--`0006` are untouched.
+  **Limitations:** no Clerk keys exist, so the sign-in state is unverified
+  in a browser; no PostgreSQL server exists here, so the routes were only
+  exercised against PGlite; the page was verified in jsdom with a stubbed
+  `fetch`, not in a browser. **Follow-up:** P23 task list and detail,
+  which owns the inbox/today/upcoming/overdue/completed views, edit,
+  complete/reopen, and archive/delete.

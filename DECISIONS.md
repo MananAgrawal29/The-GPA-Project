@@ -1130,3 +1130,78 @@ superseded and explain why.
     timestamp and the migrator skips an entry whose `when` is not greater
     than the last applied migration, which would have silently skipped
     `0006` on an existing database.
+
+## D040 --- P22 captures a title and lists the inbox, nothing else
+
+-   **Date:** 2026-11-28
+-   **Decision:** P22 exposes exactly two task endpoints. `GET /tasks`
+    returns every non-archived task owned by the verified session user,
+    newest first, by calling `listTasks(db, userId)` with its defaults; no
+    status, date, priority, academic, or archived filter is offered,
+    because P23 owns the inbox/today/upcoming/overdue/completed views and
+    P26 owns search and sort. `POST /tasks` creates one task from a title
+    alone. There is no detail, edit, complete, archive, restore, or delete
+    route: an endpoint without a consumer is untested surface.
+-   **Capture contract:** The accepted body is a strict route-level
+    object with one field --- `title`, trimmed, 1--200 characters --- and
+    every unexpected field is refused with `422 validation_failed` rather
+    than dropped, so a request cannot set `userId`, a status, a priority,
+    a note, a date, an estimate, or an academic link. The route narrows
+    the contract locally instead of changing P21's
+    `createTaskInputSchema`: the shared schema still describes every field
+    a task can hold, which is what the repository validates against. After
+    the title is validated the route calls the existing `createTask`, so
+    the established defaults apply (`inbox`, `normal`, all optional fields
+    null, `completed_at` null because the task is not done, `archived_at`
+    null) without this route restating them.
+-   **Inbox definition:** "Inbox" means every non-archived task, not the
+    `inbox` *status* and not "has no date". Today the two readings coincide
+    because nothing can set a status or a date yet; when P23 adds views and
+    P24 adds planning fields, those views filter, while this page keeps
+    showing everything captured and not archived.
+-   **Ownership:** The owner is the verified session's `userId` only. No
+    request field names an owner, and the repository repeats the scope in
+    SQL, so another user's task reads as absent. The route rejects an
+    academic reference outright, so no ownership mapping is needed on
+    create.
+-   **Transport:** `200 { tasks }` for the list and `201 { task }` for a
+    create, with the payload parsed by the shared `taskSchema`. Errors keep
+    the uniform envelope; `422` carries `fieldIssueSchema` issues whose
+    `path` is `title` (or `input` for an unexpected key).
+-   **UI:** `/tasks` is a real route promoted from planned to built in
+    `App.tsx` and `navigation.ts` (D020), the Vite dev proxy gains
+    `/tasks` so the browser's same-origin path reaches the API (D026), and
+    the Today page's claim that task capture does not exist is corrected
+    without any Today integration. Capture is one autofocused field
+    submitted with Enter or the button; the typed title survives a refused
+    capture and is cleared only after the server confirms it. After a
+    create the list is reloaded from the server rather than inserted
+    optimistically, so the screen never shows a task the API did not
+    return. Loading, empty, unavailable, sign-in-required, error, and
+    retry states are explicit, and sign-in reuses the lazy Clerk `SignIn`
+    pattern from Academics.
+-   **Failed captures reuse the read's states:** A create that fails with
+    `401` or `503` puts the page into the same sign-in-required or
+    unavailable view a read would, instead of reporting a form error
+    beside the field. That is why the draft title is owned by
+    `TasksPage` and passed to `QuickAddForm`: the form unmounts in those
+    states, and the page holds the text so retry or a renewed session
+    returns it intact. `QuickAddForm` keeps only its own local schema
+    issues. Editing the title clears the server issue and the form error,
+    which describe the value that was refused and are stale once it
+    changes; local validation is unchanged. Retry is offered in every
+    failure state, matching the subject and calendar panels, so recovery
+    never needs a page reload.
+-   **Scope:** No schema change, no migration, no new dependency, no
+    TanStack Query, no new shared schema, and no change to the P21 shared
+    contracts, domain, repository, or `tasks` table. No task detail, edit,
+    completion, archive/restore, priority, notes, date/time, estimate,
+    academic-link, search, sort, or recurrence feature. `completed_at` and
+    archiving remain reachable only through the P21 repository, for P23.
+-   **Verification:** 23 new API route tests against PGlite and the real
+    Express app, and 19 new web tests (18 page tests plus one route
+    assertion). Totals at the P22 gate: 584 API across 24 files and 160 web
+    across 10 files, with `format:check`, `lint`, `typecheck`, `test`, and
+    `build` all exit 0, and `db:generate` reporting no schema changes.
+    Unverified: a real Clerk session, a real PostgreSQL server, and the
+    page in a real browser.
